@@ -32,6 +32,7 @@ func runCLI(ctx context.Context, req RunRequest, argv []string, onLine func(stri
 	envExtras := []string{"CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}
 	return pkgprocx.RunDetailed(ctx, pkgprocx.RunRequest{
 		Argv: argv, Dir: req.WorkDir, Env: append(envExtras, req.Env...), Timeout: req.Timeout, OnLine: onLine,
+		Executor: req.Executor,
 	})
 }
 
