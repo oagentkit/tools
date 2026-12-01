@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	pkgprocx "github.com/oekit/pkg/procx"
 )
 
 // Agent CLI 编码 agent 统一接口。
@@ -130,6 +132,11 @@ type RunRequest struct {
 	// 注意：回调在 stdout 读取 goroutine 中同步执行——不得阻塞（拖慢子进程
 	// 输出消费），不得 panic（会击穿整个进程）。
 	OnEvent func(Event)
+	// Executor 可换执行面（nil = 本地进程组执行，缺省）。远程沙箱（OpenSandbox
+	// 等）的实现由宿主注入——契约见 pkgprocx.Executor（非控制面字段，不进
+	// Capabilities 判定：它换的是「在哪跑」，不是 agent 支不支持哪个请求面）。
+	// 远程面的 OnLine 补发时点可滞后 ⇒ OnEvent 流式体验可降级，逐行判据不缺。
+	Executor pkgprocx.Executor
 }
 
 // sandbox 词表。
