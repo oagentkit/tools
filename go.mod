@@ -10,7 +10,7 @@ require (
 	github.com/oagentkit/textx v0.14.1
 	github.com/oekit/concurrency v0.43.2
 	github.com/oekit/logx v0.15.0
-	github.com/oekit/pkg v0.70.1
+	github.com/oekit/pkg v0.71.0
 )
 
 require github.com/mattn/go-isatty v0.0.20 // indirect
