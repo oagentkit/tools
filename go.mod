@@ -6,11 +6,11 @@ toolchain go1.27.2
 
 require (
 	github.com/cloudwego/eino v0.9.21
-	github.com/oagentkit/guardx v0.30.1
+	github.com/oagentkit/guardx v0.31.0
 	github.com/oagentkit/textx v0.14.1
-	github.com/oekit/concurrency v0.44.0
+	github.com/oekit/concurrency v0.44.1
 	github.com/oekit/logx v0.15.0
-	github.com/oekit/pkg v0.73.0
+	github.com/oekit/pkg v0.75.0
 )
 
 require github.com/mattn/go-isatty v0.0.20 // indirect
