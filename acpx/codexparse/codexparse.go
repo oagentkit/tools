@@ -1,5 +1,5 @@
 // Package codexparse —— `codex exec --json` JSONL 事件流的协议解析内核
-//（tools#225 单源收编件）。
+// （tools#225 单源收编件）。
 //
 // codex 的事件流此前在两处各解析一份：本仓 acpx 的流式 handleLine（typed
 // struct，只认 item_type 形态）与 goagent-runtime externalharness 的全量
