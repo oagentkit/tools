@@ -2,6 +2,18 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.19.0] — 2026-12-10
+
+### 新增(harness)：新增进程事实强判据收尾骨架
+
+- 三条不可协商：超时不是完成、取消不是完成、截断不是完整成功
+- ApplyProcessFacts（解析草稿覆盖）/ Synthesize（解析失败按进程事实
+  合成最小结果，恒 partial）/ StartupFailed（启动故障上抛不伪造结果）/
+  JoinReason / Tail（码点对齐尾样，stringx.TruncTailBytes 单源）
+- 零重依赖（stdlib + oekit/pkg）；词表是骨架自有词，宿主一行映射
+- 判据以 goagent-runtime externalharness 强口径为准合并（下游随升级
+  删本地副本；acpx 流式面收尾是另一消费表面，另行评估）
+
 ## [v0.18.0] — 2026-12-09
 
 ### 新增(acpx)：新增 codexparse 协议解析内核——codex JSONL 判定单源
