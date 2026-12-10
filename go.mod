@@ -6,10 +6,10 @@ toolchain go1.27.2
 
 require (
 	github.com/cloudwego/eino v0.9.21
-	github.com/oagentkit/guardx v0.31.0
+	github.com/oagentkit/guardx v0.32.0
 	github.com/oagentkit/textx v0.14.1
 	github.com/oekit/concurrency v0.45.0
-	github.com/oekit/logx v0.15.0
+	github.com/oekit/logx v0.15.1
 	github.com/oekit/pkg v0.76.0
 )
 
