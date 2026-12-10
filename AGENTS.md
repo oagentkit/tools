@@ -7,6 +7,10 @@
 ## 本仓包含
 
 ```
+`harness/`    ← 新增（tools#226）：外部 CLI agent 进程事实强判据收尾骨架
+                 （超时不是完成/取消不是完成/截断不是完整成功 + 解析失败合成），
+                 零重依赖（stdlib + oekit/pkg stringx）；判据以 goagent-runtime
+                 externalharness 强口径为准合并
 `acpx/`
 `websearch/`
 `workcopy/`
