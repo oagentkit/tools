@@ -17,7 +17,9 @@
 `sast/`
 `bgjob/`      ← 远程后台作业 marker 协议原语（tools#106）
 `bashguard/`  ← 自 guardx 迁入（v0.10.0）：Shell 命令静态裁决，依赖 mvdan.cc/sh
+                 派发器解包（UnwrapDispatch）单源在 guardx/permgate（tools#241），本包是消费方
 `cmdpolicy/`  ← 自 goagent-kernel 迁入（v0.16.0）：命令级放行裁决，事实面即同仓 bashguard
+                 空规则集是构造期错误（tools#236），逃逸口 = WithAllowNoRules()
 ```
 
 ## 硬规则
@@ -74,6 +76,16 @@ tag 必须落在 CHANGELOG 提交**之后** —— 下游 `go get` 拿到的是 
 - `workcopy` 的 git 操作必须限制在沙箱目录内，`EnsureMergeBase` 失败要显式报错，
   不得跳过继续。
 - SAST 扫描是**确定性前置扫描**，不执行被扫代码。
+- **派发器解包不得第二份实现**（tools#241）：词法面单源在 `guardx/permgate`的
+  `UnwrapDispatch`——本仓 `bashguard.UnwrapDispatch` 是**薄转发**。两份实现必然漂，
+  漂的那份决定门禁拦什么（前缀派发链与「选项间夹裸 operand」曾只在 bashguard
+  侧有 ⇒ permgate 的 deny 看不见 `sudo bash -c 'rm -rf /'` 的内层段，allow 规则
+  却按整段前缀命中放行）。依赖方向使单源只能落在 guardx：tools 反向依赖
+  guardx（tier 2 → tier 0），guardx 不得 import tools。
+- **判据的「没配」不许静默**（tools#236）：`cmdpolicy.New` 对空规则集 fail-fast
+  ——零规则时判定面对一切命令放行、样例自检也空转通过 ⇒ 整包静默 no-op 且默认
+  fail-open，而规则集多来自 yaml/配置加载（上游解析抖动 ⇒ 「配置不可见地变成
+  没配」）。确有「先建空策略后填充」场景的宿主显式传 `WithAllowNoRules()`。
 
 ## 明确不属于本仓的
 
