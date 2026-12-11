@@ -2,6 +2,37 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.20.0] — 2026-12-11
+
+### 修复(sast,bashguard,bgjob)：收编三条 issue 的静默失效面
+
+- sast: 并行面 panic 收编为该工具的 Err（tools#234）：此前只用 async.GoSafe
+  兜底，panic 时赋值不发生，零值 ToolResult（Tool 空、Err nil）混入产出——
+  消费方分不出「跑完且干净」与「工具崩了」。改用 async.RunSafeRetLabeled
+  收编，panic 变成该工具自己的 Err，工具名照旧保留。
+- bashguard: 不可逆表补登记 pkill（tools#235）：kill/killall 已按「强杀」登记，
+  pkill -9 漏出不可逆档——漏判的代价是命令真跑了。
+- bgjob: 三类确定性启动错误补哨兵（tools#237）：ErrNilSession / ErrEmptyCmd /
+  ErrMissingOutputPath，经 oekit/pkg/errors Wrap 保留中文上下文，错误文本
+  逐字不变，调用方按错误种类分支（errors.Is）而非解析中文文案。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/concurrency v0.46.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/concurrency` | `v0.45.0` | `v0.46.0` |
+| `github.com/oekit/pkg` | `v0.76.0` | `v0.78.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+无站点生成物（该仓不需要）
+
+
 ## [v0.19.1] — 2026-12-11
 
 - 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.32.0
