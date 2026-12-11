@@ -2,7 +2,60 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
-## [v0.20.0] — 2026-12-11
+## [v0.20.0] — 2026-12-12
+
+### 新增(cmdpolicy,bashguard)：空规则集 fail-fast（#236）+ 派发器解包改消费方（#241）
+
+两件事，都在本仓。
+## cmdpolicy：空规则集 fail-fast（tools#236，BREAKING）
+- New 对空规则集**构造期报错**（错误用 oekit/pkg/errors，上下文说清「空规则集」
+  并指出逃逸口）。
+- 显式逃逸口 WithAllowNoRules()：确有「先建空策略后填充」场景的宿主显式声明，
+  空策略按**原语义**运转（零规则 ⇒ 一切命令 allow）。
+- 非空路径判定逐字不变。
+**BREAKING**：既有调用方若传空规则集，从「静默全 allow」变成「构造报错」。
+理由：零规则时判定面对一切命令放行、样例自检也空转通过 ⇒ 整包静默 no-op 且
+默认方向 fail-open；而规则集多来自 yaml/配置加载，上游解析抖动（键名拼错、
+空文件、解码进错字段）产出空清单时，配置就「不可见地变成了没配」。逃逸口是
+唯一的兼容路径。
+## bashguard：派发器解包改消费方（guardx#241）
+- bashguard/dispatch.go：实现迁出，UnwrapDispatch / MaxDispatchDepth 改为**薄
+  转发** guardx/permgate（词法面单源落在 tier 0 基础层）。
+- 修正失实声明：dispatch.go 与 bashguard.go 的包注释原称「解包语义单源化在这里
+  导出，段级消费方统一改用本函数」——那份声明与依赖方向矛盾（tools 反向依赖
+  guardx，guardx 不可能 import tools），且 guardx/permgate 侧实际自持了另一套
+  实现、覆盖面漂移（前缀派发链与「选项间夹裸 operand」只在 bashguard 侧有）。
+## 行为影响
+- cmdpolicy：见上（BREAKING）。
+- bashguard：**判定行为逐字不变**（实现迁出，迁移前后逐段对拍钉住）。
+- 依赖地板：guardx v0.32.0 → v0.33.0（单源随 guardx 新版本发布）。
+## 判据
+- bashguard/dispatch_test.go（新）：冻结的**历史 bashguard 实现**作对拍基准——
+  迁移前后解包结果逐段相同；另比对 permgate.UnwrapDispatch（两个消费方段面对
+  齐）；另钉 sudo bash -c 夹 operand 形态的判定对齐（permgate 的 deny 规则必须
+  命中，不得被整段前缀的 allow 压过）。
+- cmdpolicy/issue236_test.go（新）：空规则集报错（错误上下文含「空规则集」与
+  逃逸口名）/ 逃逸口按原语义放行 / 非空路径与带逃逸口逐字相同。
+- cmdpolicy/facts_test.go：零规则的用例改走显式逃逸口（本用例只关心解析失败
+  路径，规则集与其无关）。
+## 跨仓次序依赖（重要）
+本 PR 依赖 guardx 的**新版本 v0.33.0**（含 permgate.UnwrapDispatch）。该版本
+尚未发布 ⇒ 本 PR 的 CI 会因 missing go.sum entry（guardx v0.33.0）判红——这是
+**预期的次序依赖**，不是代码缺陷。
+处理顺序：
+1. 先合 oagentkit/guardx#247；
+2. 发 guardx 新版本（版本号须为 v0.33.0；若定别的版本号，本 PR 的 go.mod
+   require 需同步改）；
+3. 在本 PR 分支上跑 go mod tidy 补 go.sum（会顺带按 guardx 新版本的依赖地板
+   校准），再重跑 CI。
+## 验证
+- GOWORK=off go build ./... ✅
+- GOWORK=off go vet ./... ✅
+- GOWORK=off go test -race ./... ✅（9 个包全绿）
+- gofmt -l . ✅（无输出）
+- golangci-lint run ./... ✅（0 issues；本地 v2.14.0，与 CI 同版本）
+Closes #236
+Refs #241
 
 ### 修复(sast,bashguard,bgjob)：收编三条 issue 的静默失效面
 
@@ -15,6 +68,17 @@
 - bgjob: 三类确定性启动错误补哨兵（tools#237）：ErrNilSession / ErrEmptyCmd /
   ErrMissingOutputPath，经 oekit/pkg/errors Wrap 保留中文上下文，错误文本
   逐字不变，调用方按错误种类分支（errors.Is）而非解析中文文案。
+
+- 构建：依赖地板对齐 + guardx v0.33.0 落地（go.sum 补录）
+
+本 PR 的 bashguard 改指 `guardx/permgate` 的单源解包原语 ⇒ 需要 guardx v0.33.0 已发布
+（上一版提交时 guardx v0.33.0 尚未发布，go.sum 无法生成 ⇒ CI 的 Lint/Test 判红在
+"unknown revision v0.33.0"）。guardx v0.33.0 已发布，本 PR 补齐依赖落地：
+- go.mod / go.sum：github.com/oagentkit/guardx v0.33.0（含 go.sum 条目）、
+  github.com/oagentkit/textx v0.14.1 → v0.15.0、
+  github.com/oekit/concurrency v0.46.0 → v0.47.0
+- 无代码改动（纯依赖落地）；GOWORK=off go build ./... 与 go test ./... 全绿（9 包），gofmt 无输出
+
 
 - 杂务(deps)：依赖地板追到最新——github.com/oekit/concurrency v0.46.0
 
