@@ -236,6 +236,9 @@ func defaultDestructive() map[string]Policy {
 		// 强杀：杀掉的进程回不来
 		"kill":    {DestructiveArgs: []string{"-9", "KILL", "SIGKILL"}},
 		"killall": {DestructiveArgs: []string{"-9", "KILL", "SIGKILL"}},
+		// pkill 与 killall 同族：按名强杀，进程回不来（tools#235）——登记
+		// 纪律不得断一条，漏判的代价是命令真跑了。
+		"pkill": {DestructiveArgs: []string{"-9", "KILL", "SIGKILL"}},
 		// 「在别处执行」包装器（tools#117）：容器/命名空间/切用户/瞬态服务里
 		// 跑的内核命令与裸命令同效同档——docker exec web rm -rf /data 与
 		// rm -rf /data 必须同判。InnerCmd 是内层命令定位规则（形态见
