@@ -63,6 +63,7 @@ type codexStream struct {
 	req      RunRequest
 	lastMsg  string
 	lastText string
+	texts    textAccum // assistant_message 正文（中断路径的部分正文载体）
 	usage    Usage
 	errMsg   string
 	session  string // 事件流里捕获的会话/线程标识（tools#225：多键名判据单源 codexparse）
@@ -102,6 +103,7 @@ func (s *codexStream) handleLine(line string) {
 		s.msgSeen++
 		if ev.Item.Text != "" {
 			s.lastText = ev.Item.Text
+			s.texts.add(ev.Item.Text) // 中断路径的部分正文（此前只留最后一条）
 			emitText(s.req, ev.Item.Text, line)
 		}
 	}
@@ -122,6 +124,11 @@ func (s *codexStream) finalize(res pkgprocx.RunResult, err error) (*RunResult, e
 		// 退出码非零）时以结果为准
 		if text := readFileTrim(s.lastMsg); text != "" {
 			return &RunResult{Text: text, SessionID: s.session, Usage: s.usage, ExitCode: res.ExitCode, Raw: []byte(res.Stdout), Stderr: stderrTail(res.Stderr)}, nil
+		}
+		if isInterruptedExec(err) {
+			// 中断且无终态文件：事件流里已收到的 assistant 消息挂 RunResult
+			//（Interrupted=true），err 照常上抛——中断不吞、已产出的文本不丢。
+			return interruptedResult(s.texts.join(), res, &RunResult{SessionID: s.session, Usage: s.usage}), err
 		}
 		return nil, err
 	}
