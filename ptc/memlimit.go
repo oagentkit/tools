@@ -54,6 +54,11 @@ type memCgroup interface {
 // 平台差异也归上游处理：非 Linux / cgroup v1 / 无权限 ⇒ 包装
 // procx.ErrMemLimitUnsupported；这里桥接回本包哨兵 ErrMemoryLimitUnsupported
 // （宿主判的是本包哨兵，上游哨兵的拼写变化不外溢）。
+//
+// 裁决（2026-12-13 owner 拍板 / kernel#657 D 组）：cgroup v2 内存兜底与上游
+// procx **同波统一**——本包即该统一后的落点，**不再保留任何本地自建实现**。
+// kernel 侧旧自建版（同物异成色：缺 swap.max=0 封换出这一条真实安全洞）
+// 已随 ptc 下沉一并弃用，本包不做二次实现。
 func newMemCgroup(maxMemory int64) (memCgroup, error) {
 	if maxMemory <= 0 || maxMemory > 1<<62 {
 		return nil, fmt.Errorf("ptc: 内存上限须为正数且不超过 2^62（实得 %d）", maxMemory)
