@@ -1,6 +1,6 @@
 # AGENTS.md — oagentkit/tools
 
-> 外部工具接入——CLI 编码 agent 统一调用/公开资料检索/git 工作副本沙箱/确定性 SAST 扫描/Shell 命令静态裁决与命令级放行裁决
+> 外部工具接入与执行——CLI 编码 agent 统一调用/程序式执行（goja VM + 子进程受控执行）/公开资料检索/git 工作副本沙箱/确定性 SAST 扫描/Shell 命令静态裁决与命令级放行裁决
 > module：`github.com/oagentkit/tools` · org：[oagentkit = Open Agent Kit](https://github.com/oagentkit)
 > 矩阵分层：**tier 2**（集成层，依赖 tier0/tier1 + 重第三方地板）
 
@@ -20,6 +20,12 @@
                  派发器解包（UnwrapDispatch）单源在 guardx/permgate（tools#241），本包是消费方
 `cmdpolicy/`  ← 自 goagent-kernel 迁入（v0.16.0）：命令级放行裁决，事实面即同仓 bashguard
                  空规则集是构造期错误（tools#236），逃逸口 = WithAllowNoRules()
+`ptc/`        ← 自 goagent-kernel 迁入（tools#250 / kernel#658）：程序式执行后端——
+                 进程内 goja VM（保守 JS 子集 + 三重预算）+ 子进程后端（guardx/wire
+                 零泄漏取消 + procx 内存兜底单源），档位词表复用 guardx/sandbox.Level；
+                 判定语义与用例逐字随迁（kernel 侧 Experimental、三侧外部消费全零）
+`cmd/ptcchild/` ← 跨环境验证夹具：re-exec 子进程形态的可交叉编译入口
+                 （随 ptc 迁入，测试用 AGENT_HARNESS_PTC_CHILD_BIN 指给）
 ```
 
 ## 硬规则
@@ -27,7 +33,7 @@
 ### 分层与依赖
 
 - 依赖严格自底向上，**禁止反向依赖**。本仓是 tier 2，只允许依赖 tier ≤ 2 的仓。
-- 本仓依赖的矩阵内仓：`guardx`、`textx`。
+- 本仓依赖的矩阵内仓：`guardx`、`textx`、`toolname`（ptc 签名净化单源）、`toolgate`（仅 ptc 的端到端集成测试用——外部测试包 import，生产代码互不依赖）。
   ⚠️ guardx 是 tier 0 零依赖底层（`workcopy`/`sast` 用 `guardx/logredact`），
   本仓 tier 2 —— 依赖方向合法。
 - 改 module 路径必须同步：全部 import、go.mod、README 安装行。
