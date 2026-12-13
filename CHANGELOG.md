@@ -40,6 +40,12 @@
 去掉）+ 2 个真实子进程端到端用例（标记文件握手，不靠 sleep 赌时序）。
 验证：gofmt -l 无输出；go vet ./... 通过；go test -count=20 ./acpx/ 通过（darwin）。
 
+- 构建：依赖地板对齐——github.com/oagentkit/guardx v0.33.1 → v0.34.0
+
+跑步机纪律:guardx v0.34.0(backend 收编)已发布,verify_tag_floor 要求
+打 tag 时刻地板=当时最新。为 v0.21.0(ptc 收编)发版铺路。
+
+
 - 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.33.1
 
 | 依赖 | 现地板 | 抬到 |
