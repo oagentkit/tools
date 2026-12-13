@@ -8,9 +8,9 @@ require (
 	github.com/cloudwego/eino v0.9.21
 	github.com/oagentkit/guardx v0.33.1
 	github.com/oagentkit/textx v0.16.0
-	github.com/oekit/concurrency v0.49.0
+	github.com/oekit/concurrency v0.51.0
 	github.com/oekit/logx v0.15.1
-	github.com/oekit/pkg v0.79.0
+	github.com/oekit/pkg v0.82.0
 )
 
 require github.com/mattn/go-isatty v0.0.20 // indirect
