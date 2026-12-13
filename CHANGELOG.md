@@ -2,6 +2,62 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.21.0] — 2026-12-13
+
+### 新增(ptc)：程序式执行后端整体迁入——goja VM + 子进程受控执行（收编 goagent-kernel#658 的 ptc 半件，tools#250）
+
+- ptc/ 23 生产文件 + 16 用例文件 + cmd/ptcchild 验证夹具整体随迁，判定语义
+  与用例逐字不变(22s 全套用例本地绿,含 stress/subprocess)
+- 目的地依据(kernel#658 修正案):guardx first-party-dep 零第三方门禁否决
+  goja;本仓是重第三方地板仓,bashguard(mvdan.cc/sh)先例同款,执行域同族
+  (acpx/harness/cmdpolicy)已在
+- import 面:生产 = goja + guardx(已有) + toolname(新增) + oekit(已有);
+  测试 = toolgate(policy/tooldisclose,仅 ptc 端到端集成测试——外部测试包
+  设计,生产代码互不依赖,方向守卫 tier2→tier2 允许)
+- 文档语境适配:93 处 issue #N → kernel#N、设计档路径限定 goagent-kernel 仓、
+  「内核」所有权三处改写(OS kernel 语境保留)、ctxscope key 改本仓命名域、
+  包头加收编注记(cmdpolicy 先例形态)
+- 登记面:AGENTS 域行+本仓包含+依赖清单行、README 包表+依赖行
+- 附带:make fmt 的 gofmt -s 对 bashguard/table.go 的无害规范化
+  (本地 go1.27.5 vs CI go1.26 的简化差异,仓库自身 make fmt 产物)
+
+### 修复(acpx)：中断路径不再丢弃已产出的部分正文——统一到「中断不吞、已产出不丢」
+
+体检（2026-12-11）里唯一本地可稳定复现的测试失败项：acpx 超时路径把子进程已经吐出的
+正文整个丢掉。根因不在读取层（pkg/procx 侧用「先写 stdout 再 touch 标记文件」的地面
+实况法实测 LOST=0），而在 acpx 的**结果装配层**：kimi 只留「最后一条完整 assistant
+消息」，其余 8 个 provider 直接 return nil, err ⇒ 正文连同 Raw 一起蒸发、Interrupted
+从不置位。
+改法：
+- acpx/run.go 新增统一中断出口：textAccum（多段正文累加，不做累积去重——宁多不丢）、
+  interruptedResult（挂 RunResult + Interrupted=true + 保留会话 ID/用量）、
+  truncatedTailLine / salvageTruncatedLine（抢救被写了一半的末行，含不完整转义修剪）、
+  envelopePartialText（单对象信封协议的部分正文）、finalizeStream 的中断分支；
+- 9 个 provider 的中断路径统一：返回已收到的部分正文 + Raw + Interrupted=true，err
+  照常上抛（超时 ErrTimeout / 取消 ErrCanceled / 被信号杀 exec.ExitError，错误语义不变）；
+- 非中断路径行为不变，由新增用例 TestNonInterruptedPathUnchanged 钉住。
+新增 acpx/interrupted_test.go：6 个确定性用例（注入 pkgprocx.Executor，时序从断言里
+去掉）+ 2 个真实子进程端到端用例（标记文件握手，不靠 sleep 赌时序）。
+验证：gofmt -l 无输出；go vet ./... 通过；go test -count=20 ./acpx/ 通过（darwin）。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.33.1
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.33.0` | `v0.33.1` |
+| `github.com/oekit/concurrency` | `v0.48.0` | `v0.51.0` |
+| `github.com/oekit/pkg` | `v0.79.0` | `v0.82.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+
 ## [v0.20.1] — 2026-12-12
 
 - 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.33.1
