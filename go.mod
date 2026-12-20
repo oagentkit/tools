@@ -6,7 +6,7 @@ toolchain go1.27.2
 
 require (
 	github.com/cloudwego/eino v0.9.24
-	github.com/dop251/goja v0.0.0-20261212152308-d06156346660
+	github.com/dop251/goja v0.0.0-20261218234239-9cb56fad7b37
 	github.com/oagentkit/guardx v0.34.0
 	github.com/oagentkit/textx v0.16.0
 	github.com/oagentkit/toolgate v0.19.0
@@ -17,9 +17,9 @@ require (
 )
 
 require (
-	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
-	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
-	github.com/google/pprof v0.0.0-20230207041349-798e818bf904 // indirect
+	github.com/dlclark/regexp2/v2 v2.15.0 // indirect
+	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
+	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
 	github.com/oagentkit/mcpkit v0.16.2 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
@@ -52,5 +52,5 @@ require (
 	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
-	mvdan.cc/sh/v3 v3.14.1
+	mvdan.cc/sh/v3 v3.15.0
 )
