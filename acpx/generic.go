@@ -104,7 +104,7 @@ func (g *GenericAgent) Run(ctx context.Context, req RunRequest) (*RunResult, err
 	if !g.IsJSON {
 		return fallbackResult(stdout, stderr, code), nil
 	}
-	return envelopeResult(req, g.Name(), stdout, stderr, code)
+	return envelopeResult(req, g.Name(), stdout, stderr, code, res.StdoutTruncated)
 }
 
 // validateTemplate 模板合法性（fail-fast，配置错误在首跑前暴露）：占位符必须

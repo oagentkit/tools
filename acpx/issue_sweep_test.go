@@ -34,7 +34,7 @@ func TestEnvelopeErrMsgObjectFallback_Issue127(t *testing.T) {
 	// 端到端：无 message 键的对象信封必须如实上抛，不得走全文兜底。
 	var stdout strings.Builder
 	stdout.WriteString(`{"text":"","error":{"code":500,"msg":"配额耗尽"}}`)
-	_, err := envelopeResult(RunRequest{}, "test-agent", stdout.String(), "", 0)
+	_, err := envelopeResult(RunRequest{}, "test-agent", stdout.String(), "", 0, false)
 	if err == nil {
 		t.Fatal("对象信封错误应如实上抛（tools#127）")
 	}
