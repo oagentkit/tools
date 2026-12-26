@@ -78,7 +78,7 @@ func (m *Mcode) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		}
 		return nil, err // procx 层失败：启动失败/超时/非零退出（stderr 已嵌入 error）
 	}
-	return m.finalize(req, stdout, stderr, code)
+	return m.finalize(req, stdout, stderr, code, res.StdoutTruncated)
 }
 
 // buildArgv 构造 mcode CLI 参数（协议面固定：exec --output-format json；
@@ -97,12 +97,17 @@ func (m *Mcode) buildArgv(req RunRequest) []string {
 	return argv
 }
 
-// finalize 信封裁决：非信封输出全文兜底；status=failed 如实上抛（exit=0 不构成
-// 成功）；succeeded 装配 output/sessionId/usage。未知 status 一律按失败处置——
-// 信封协议演进时宁可误报也不静默当成功。
-func (m *Mcode) finalize(req RunRequest, stdout, stderr string, code int) (*RunResult, error) {
+// finalize 信封裁决：非信封输出全文兜底（stdout 截断时 fail-closed 报错，
+// tools#279——单对象信封被砍成两半必然解析失败，残片不得当成功回答兜底）；
+// status=failed 如实上抛（exit=0 不构成成功）；succeeded 装配
+// output/sessionId/usage。未知 status 一律按失败处置——信封协议演进时宁可
+// 误报也不静默当成功。
+func (m *Mcode) finalize(req RunRequest, stdout, stderr string, code int, truncated bool) (*RunResult, error) {
 	var env mcodeEnvelope
 	if parseJSONOut(stdout, &env) != nil || env.Type != "exec.result" {
+		if truncated {
+			return nil, envelopeTruncatedErr(m.name)
+		}
 		return fallbackResult(stdout, stderr, code), nil
 	}
 	if env.Status != "succeeded" {
