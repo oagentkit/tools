@@ -395,12 +395,26 @@ func envelopeFallbackErrMsg(stdout string) string {
 	return strings.TrimSpace(string(errOnly.Error))
 }
 
+// envelopeTruncatedErr 截断守门（tools#279，与 geminiTruncatedErr 同形）：
+// opencode / generic(JSON) / mcode 同为单对象 JSON 信封——stdout 触发 procx
+// 截断（8MB 上限）后信封必然残缺，解析失败走全文兜底会把截断残片（含截断
+// 留痕尾注）当「成功的最终回答」返回（token 账单照走、错误通道零信号）。
+// 判定面 = StdoutTruncated 结构化字段（tools#178），fail-closed 与 gemini
+// （tools#110）同一条纪律。
+func envelopeTruncatedErr(name string) error {
+	return fmt.Errorf("acpx: %s stdout 触发截断上限——单对象 JSON 已残缺，拒绝把截断残片当最终回答兜底（tools#94/#110/#279）", name)
+}
+
 // envelopeResult 信封结果装配：信封 error 如实上抛（部分错误形态 exit 仍为 0，
 // 只能从信封识别——与 mimo/gemini 同纪律，曾把错误信封解析成功后以空 text
-// 触发全文兜底当成功返回）；解析失败或 text 为空时全文兜底（版本差异/日志混入）。
-func envelopeResult(req RunRequest, who, stdout, stderr string, code int) (*RunResult, error) {
+// 触发全文兜底当成功返回）；解析失败或 text 为空时全文兜底（版本差异/日志混入），
+// 但 truncated（stdout 已截断）时 fail-closed 报错（tools#279）。
+func envelopeResult(req RunRequest, who, stdout, stderr string, code int, truncated bool) (*RunResult, error) {
 	var out envelopeOut
 	if err := parseJSONOut(stdout, &out); err != nil {
+		if truncated {
+			return nil, envelopeTruncatedErr(who)
+		}
 		return fallbackResult(stdout, stderr, code), nil
 	}
 	if msg := envelopeErrMsg(out.Error); msg != "" {
@@ -408,6 +422,9 @@ func envelopeResult(req RunRequest, who, stdout, stderr string, code int) (*RunR
 		return nil, streamError(who, "运行错误", msg)
 	}
 	if out.Text == "" {
+		if truncated {
+			return nil, envelopeTruncatedErr(who)
+		}
 		return fallbackResult(stdout, stderr, code), nil
 	}
 	r := &RunResult{Text: out.Text, SessionID: out.SessionID, ExitCode: code, Raw: []byte(stdout), Stderr: stderrTail(stderr)}
