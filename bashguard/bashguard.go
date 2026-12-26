@@ -140,6 +140,13 @@ type Policy struct {
 	DestructiveFlags []string
 	// DestructiveArgs 命中即不可逆的参数（**前缀**匹配："of=" 命中 "of=/dev/sda"）。
 	DestructiveArgs []string
+	// DestructiveCheck 参数级不可逆判定钩子（tools#277）：某些形态用
+	// Destructive/DestructiveFlags/DestructiveArgs 表达不了——典型是「默认档
+	// 即不可逆、特定旗豁免」（git restore 默认恢复工作区丢弃未提交修改，只有
+	// --staged 单独出现才只动 index）与「精确 token 判据」（git checkout 的
+	// "--" 分隔符：写进 DestructiveArgs 会被前缀匹配吃成全部长旗）。返回非空
+	// 串=不可逆原因；只在不可逆规则表有意义。
+	DestructiveCheck func(name string, argv []string) string
 	// ExecFlags 不可逆面的内嵌命令旗标（tools#107）：flag 的载荷是一段内核
 	// 命令（find -exec CMD [arg…] ; / + 形态）。不可逆判定对每段载荷按内核
 	// 再判——包装不得洗白内核（与 xargs/sudo/env 剥壳同一条纪律）：find 登记
@@ -293,8 +300,17 @@ func collectAllCalls(f *mvdan.File) []Invocation {
 	if f == nil {
 		return nil
 	}
+	return collectCallsIn(f)
+}
+
+// collectCallsIn 收集任意 AST 节点下的全部 simple command（与 AllCalls 同一口径）——
+// 管道右段判定（tools#274）需要按语句子树取调用，不能只从整棵文件树取。
+func collectCallsIn(root mvdan.Node) []Invocation {
+	if root == nil {
+		return nil
+	}
 	var out []Invocation
-	mvdan.Walk(f, func(n mvdan.Node) bool {
+	mvdan.Walk(root, func(n mvdan.Node) bool {
 		call, ok := n.(*mvdan.CallExpr)
 		if !ok {
 			return true // 继续下探
@@ -404,6 +420,11 @@ func Analyze(cmdStr string, t *Table) Decision {
 	if ok, why := t.destructiveScan(d.AllCalls, d.Redirs); ok {
 		d.Destructive = true
 		d.DestructiveReason = why
+	} else if ok, why := t.pipeShellVerdict(f); ok {
+		// 第三路吃 AST 管道结构（tools#274）：`curl … | sh` 的 stdin 脚本形态
+		// 在调用事实面上只剩两条独立调用，管道关系只在 AST 里。
+		d.Destructive = true
+		d.DestructiveReason = why
 	}
 	return d
 }
@@ -423,6 +444,7 @@ func (t *Table) overlongDecision(cmdStr string) Decision {
 		OverLength:  true,
 	}
 	seen := map[string]bool{}
+	var pipeWhy string
 	for _, w := range truncatedWindows(cmdStr) {
 		f, err := mvdan.NewParser(mvdan.Variant(mvdan.LangBash)).Parse(strings.NewReader(w), "")
 		if err != nil {
@@ -447,10 +469,18 @@ func (t *Table) overlongDecision(cmdStr string) Decision {
 			seen[key] = true
 			d.Redirs = append(d.Redirs, ri)
 		}
+		if pipeWhy == "" { // 管道右段裸 shell（tools#274）：头/尾窗里命中的首条留证
+			if ok, why := t.pipeShellVerdict(f); ok {
+				pipeWhy = why
+			}
+		}
 	}
 	if ok, why := t.destructiveScan(d.AllCalls, d.Redirs); ok {
 		d.Destructive = true
 		d.DestructiveReason = why
+	} else if pipeWhy != "" {
+		d.Destructive = true
+		d.DestructiveReason = pipeWhy
 	}
 	return d
 }

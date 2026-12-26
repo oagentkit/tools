@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	mvdan "mvdan.cc/sh/v3/syntax"
 )
 
 // 不可逆（destructive）判定：**独立于只读判定**的一张表。
@@ -524,11 +526,19 @@ func destructiveByRule(name string, argv []string, rule Policy) (bool, string) {
 	if rule.Destructive {
 		return true, fmt.Sprintf("%s 是不可逆动作", name)
 	}
+	if rule.DestructiveCheck != nil {
+		if why := rule.DestructiveCheck(name, argv); why != "" {
+			return true, why
+		}
+	}
 	if f, ok := matchDestructiveFlag(argv, rule.DestructiveFlags); ok {
 		return true, fmt.Sprintf("%s 带 %s（不可逆 flag）", name, f)
 	}
 	if a, ok := matchDestructiveArg(argv, rule.DestructiveArgs); ok {
 		return true, fmt.Sprintf("%s 带 %s（不可逆参数）", name, a)
+	}
+	if a, ok := matchDestructiveSignal(argv, rule.DestructiveArgs); ok {
+		return true, fmt.Sprintf("%s 带 %s（不可逆信号）", name, a)
 	}
 	if len(rule.Subcommands) > 0 {
 		if sub, rest, reason := splitSubcommand(argv, rule); reason == "" && sub != "" {
@@ -567,6 +577,20 @@ func matchDestructiveFlag(argv []string, flags []string) (string, bool) {
 			if a == f || strings.HasPrefix(a, f+"=") {
 				return f, true
 			}
+			// 长旗唯一前缀缩写（tools#270）：git parse-options 与 GNU getopt_long
+			// 都接受无歧义前缀（--forc → --force、--har → --hard、--rec →
+			// --recursive）。判据取**保守方向**：token 是某条已知不可逆长旗的
+			// 前缀即命中——多义前缀同样归不可逆，多报的代价只是多一次确认。
+			// 不允许 "--" 本身（分隔符，len>2）与星号。
+			if strings.HasPrefix(f, "--") && strings.HasPrefix(a, "--") {
+				name := a
+				if i := strings.IndexByte(name, '='); i >= 0 {
+					name = name[:i]
+				}
+				if len(name) > 2 && strings.HasPrefix(f, name) {
+					return f, true
+				}
+			}
 			// 联合短 flag：-rf 含 r（长 flag --foo 不参与）
 			if len(f) == 2 && f[0] == '-' && f[1] != '-' &&
 				strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2 &&
@@ -591,4 +615,244 @@ func matchDestructiveArg(argv []string, args []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// matchDestructiveSignal 信号等价形态的不可逆判定（tools#271 / #278）。
+//
+// kill 族登记的 DestructiveArgs 是信号词（-9 / KILL / SIGKILL），但真实命令行
+// 把同一 SIGKILL 写成多种等价形态，整词/前缀匹配全部失配：
+//   - 连写形态：-KILL / -SIGKILL（剥掉前导 - 后就是信号名）；
+//   - 旗值形态：-s KILL、-s 9、-n 9、-s9、-sKILL、--signal=SIGKILL、
+//     --signal KILL、systemctl kill -s 9。
+//
+// 判定口径：把信号规格归一到「信号核」（去 SIG 前缀的大写名；数字原样），
+// 词表里的信号项同样归一后比对（-9 → 9，KILL/SIGKILL → KILL）。仅当词表
+// 含 SIGKILL 等价项（9 / KILL）时启用——其余 DestructiveArgs（dd 的 of=、
+// git remote 的 rm、find 的 -delete）不受影响。
+func matchDestructiveSignal(argv []string, args []string) (string, bool) {
+	targets := signalTargets(args)
+	if len(targets) == 0 {
+		return "", false
+	}
+	for i, a := range argv {
+		if spec, ok := signalFlagValue(argv, i); ok {
+			if want, hit := targets[signalCore(spec)]; hit {
+				return want, true
+			}
+		}
+		// 连写形态：-KILL / -SIGKILL / -9（前导 - 之后是信号核）
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
+			if want, hit := targets[signalCore(a)]; hit {
+				return want, true
+			}
+		}
+	}
+	return "", false
+}
+
+// signalTargets 把词表里的信号项归一到「信号核 → 词表原项」。只收 SIGKILL
+// 等价项（-9 / 9 / KILL / SIGKILL）；无此类项返回空表（不启用信号判定）。
+func signalTargets(args []string) map[string]string {
+	targets := map[string]string{}
+	for _, a := range args {
+		core := signalCore(a)
+		if core != "9" && core != "KILL" {
+			continue
+		}
+		if _, dup := targets[core]; !dup {
+			targets[core] = a
+		}
+	}
+	return targets
+}
+
+// signalCore 信号规格归一：剥前导 -、转大写、去 SIG 前缀（SIGKILL → KILL）；
+// 非信号形态（空、-- 开头）返回空串。
+func signalCore(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "-")
+	s = strings.ToUpper(s)
+	if s == "" || strings.HasPrefix(s, "-") {
+		return ""
+	}
+	return strings.TrimPrefix(s, "SIG")
+}
+
+// signalFlagValue 取第 i 个 token 承载的信号规格：-s/-n/--signal 的独立值、
+// --signal= 内联值与 -s9/-n9/-sKILL 联合短旗内联形态。
+func signalFlagValue(argv []string, i int) (string, bool) {
+	a := argv[i]
+	switch {
+	case a == "-s" || a == "-n" || a == "--signal":
+		if i+1 < len(argv) {
+			return argv[i+1], true
+		}
+		return "", false
+	case strings.HasPrefix(a, "--signal="):
+		return strings.TrimPrefix(a, "--signal="), true
+	case len(a) > 2 && a[0] == '-' && a[1] != '-' && (a[1] == 's' || a[1] == 'n'):
+		return a[2:], true
+	}
+	return "", false
+}
+
+// gitCheckoutDestructiveCheck git checkout 丢弃工作区未提交修改的形态（tools#277）：
+// 显式路径分隔符 --（git checkout -- <path>）、"." 路径操作数（git checkout .）
+// 与 -f/--force（切分支时强丢本地修改）。-- 与路径不能写进 DestructiveArgs：
+// 那里是**前缀**匹配，"--" 会命中全部长旗。
+func gitCheckoutDestructiveCheck(name string, argv []string) string {
+	for _, a := range argv {
+		switch {
+		case a == "--":
+			return fmt.Sprintf("%s 带 --（丢弃工作区未提交修改，不可找回）", name)
+		case a == "-f" || a == "--force":
+			return fmt.Sprintf("%s 带 %s（强制丢弃工作区未提交修改，不可找回）", name, a)
+		case a == "." || strings.HasPrefix(a, "./"):
+			return fmt.Sprintf("%s 带 %s（丢弃工作区未提交修改，不可找回）", name, a)
+		}
+	}
+	return ""
+}
+
+// gitRestoreDestructiveCheck git restore 的默认档是工作区恢复（丢弃未提交修改、
+// 不可找回）；只有显式 --staged/-S 且不带 --worktree/-W 时才只动 index（不动
+// 工作区文件）。「默认即不可逆、特定旗豁免」flag 表表达不了，故走钩子（tools#277）。
+func gitRestoreDestructiveCheck(name string, argv []string) string {
+	staged, worktree := false, false
+	for _, a := range argv {
+		switch {
+		case a == "--":
+			// 其后全是路径：模式判定已由旗完成
+		case a == "--staged" || a == "-S":
+			staged = true
+		case a == "--worktree" || a == "-W":
+			worktree = true
+		case len(a) > 2 && a[0] == '-' && a[1] != '-' && shortFlagsOnly(a[1:], "SW"):
+			// 联合短旗 -SW / -WS（只认无值短旗，避免 -sVALUE 的值误撞）
+			if strings.ContainsRune(a[1:], 'S') {
+				staged = true
+			}
+			if strings.ContainsRune(a[1:], 'W') {
+				worktree = true
+			}
+		}
+	}
+	if worktree || !staged {
+		return fmt.Sprintf("%s 恢复工作区文件（未提交修改不可找回）", name)
+	}
+	return ""
+}
+
+// shortFlagsOnly s 是否只由 allowed 里的字符组成（联合短旗判定用）。
+func shortFlagsOnly(s, allowed string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !strings.ContainsRune(allowed, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// pipeShellVerdict 管道 stdin 脚本形态的不可逆判定（tools#274）。
+//
+// sh/bash 等 shell 派发器的不可逆判据（tools#134）只覆盖 -c 旗的值：无 -c
+// 的裸 shell 从 stdin 读脚本执行，curl … | sh / wget -qO- … | bash 的脚本
+// 来源就是管道（任意远程代码一次跑进机器）。判定面拿不到 stdin 的运行期
+// 事实，但 AST 看得见管道结构：管道右段（含左结合嵌套管道的外层右段）的
+// shell 派发器不带 -c 载荷 ⇒ 判不可逆（与 shell -c 同档；多报的代价只是多
+// 一次确认，漏报的代价是远程脚本真跑了）。
+//
+// shell 派发器不另立名单：取不可逆表里登记了 -c（InnerFlagValue 定位）的
+// 规则（sh/bash/zsh/dash/ksh 五族，宿主自建同形规则同样生效）。
+func (t *Table) pipeShellVerdict(f *mvdan.File) (bool, string) {
+	if f == nil {
+		return false, ""
+	}
+	var reason string
+	mvdan.Walk(f, func(n mvdan.Node) bool {
+		if reason != "" {
+			return false
+		}
+		bc, ok := n.(*mvdan.BinaryCmd)
+		if !ok || (bc.Op != mvdan.Pipe && bc.Op != mvdan.PipeAll) {
+			return true
+		}
+		if hit, why := t.pipeRHSVerdict(bc.Y); hit {
+			reason = why
+			return false
+		}
+		return true
+	})
+	return reason != "", reason
+}
+
+// pipeRHSVerdict 管道右段语句里是否有裸 shell 派发器（stdin 读脚本）。
+func (t *Table) pipeRHSVerdict(y *mvdan.Stmt) (bool, string) {
+	for _, inv := range collectCallsIn(y) {
+		if inv.Name == "" {
+			continue
+		}
+		if hit, why := t.bareShellHit(inv.Name, inv.Args); hit {
+			return true, why
+		}
+	}
+	return false, ""
+}
+
+// bareShellHit name 是否以「无 -c 载荷」的 shell 派发器形态执行（即从 stdin
+// 读脚本）。包装器（env/nohup …）剥壳后判内核；未注册调度器（sudo 等）与
+// kernelScan 同一条保守纪律，扫参数 token 里的 shell 派发器。
+func (t *Table) bareShellHit(name string, argv []string) (bool, string) {
+	if flags, ok := t.shellDashCFlags(name); ok {
+		if _, _, hasC := innerFlagValue(argv, flags); !hasC {
+			return true, fmt.Sprintf("%s 从管道（stdin）读脚本执行（不可逆）", name)
+		}
+		return false, ""
+	}
+	if pol, ok := t.Commands[name]; ok && pol.Wrapper {
+		if name == "env" {
+			argv = expandEnvSplitString(argv)
+		}
+		rest := stripWrapper(argv, pol)
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			return false, ""
+		}
+		return t.bareShellHit(rest[0], rest[1:])
+	}
+	if _, ok := t.Commands[name]; !ok {
+		for i, tok := range argv {
+			if tok == "" || strings.HasPrefix(tok, "-") {
+				continue
+			}
+			if _, ok := t.shellDashCFlags(tok); ok {
+				if hit, why := t.bareShellHit(tok, argv[i+1:]); hit {
+					return true, why
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
+// shellDashCFlags 该命令是否登记为 shell 文本派发器（不可逆规则含 -c 的
+// InnerFlagValue 定位），返回其旗标表。
+func (t *Table) shellDashCFlags(name string) ([]string, bool) {
+	rule, ok := t.destructiveRule(name)
+	if !ok {
+		return nil, false
+	}
+	for _, r := range rule.InnerCmd {
+		if r.Loc != InnerFlagValue {
+			continue
+		}
+		for _, fl := range r.Flags {
+			if fl == "-c" {
+				return r.Flags, true
+			}
+		}
+	}
+	return nil, false
 }
