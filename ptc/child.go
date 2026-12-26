@@ -54,7 +54,16 @@ func MaybeRunChild() {
 	if os.Getenv(childModeEnv) != "1" {
 		return
 	}
-	_ = runChild()
+	if err := runChild(); err != nil {
+		// 死因必须可辨（tools#282）：此前 `_ = runChild(); os.Exit(0)` 把启动
+		// 故障（fd 无效 / 协议失败 / 等 Start 帧失败）吞掉——stderr 不写、退出码
+		// 0，父侧只看到「退出但未交回结果」且 ExecutionAborted.Stderr 恒空，
+		// 「该修环境」（启动失败）与「该修宿主」（协议不匹配）不可区分。
+		// 现在 stderr 留死因 + 非零退出，父侧 stderrTail / ExecutionAborted.Stderr
+		// 通道即刻有料。
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Exit(0)
 }
 
