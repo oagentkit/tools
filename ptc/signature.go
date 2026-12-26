@@ -201,7 +201,14 @@ func mountDiscover(vm *goja.Runtime, d Discoverer, res *Result, maxCalls, maxByt
 			return goja.Undefined()
 		}
 		start := time.Now()
-		q, _ := argString(call.Argument(0))
+		q, aerr := argString(call.Argument(0))
+		if aerr != nil {
+			// 与 host.<tool> 同款处置（binding.go）：参数序列化失败是显式 TypeError
+			// （可被程序 catch、落 Result 归因），不得静默降级为空串查询照常执行
+			// 发现器——程序会把空串检索的结果当自己查询的结果拿走且零信号
+			// （tools#283）。
+			panic(vm.NewTypeError("发现查询参数须为 JSON 文本或可序列化对象: %v", aerr))
+		}
 		found := d(q)
 		// 转成 map 再交出去：goja 未配置 FieldNameMapper 时按**字段原名**暴露
 		// （Name 而非 name），JS 侧读到的是 undefined——模型会以为没查到，
