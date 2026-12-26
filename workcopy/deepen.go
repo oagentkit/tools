@@ -25,6 +25,7 @@ import (
 
 	"github.com/oagentkit/guardx/logredact"
 	pkgprocx "github.com/oekit/pkg/procx"
+	"github.com/oekit/pkg/stringx"
 )
 
 // fullRefspec 显式全量 refspec（--single-branch 克隆下唯一可靠的补全入口）。
@@ -253,9 +254,14 @@ func probeMergeBase(ctx context.Context, dir, base string, timeout time.Duration
 }
 
 // tail 取 stderr 尾部（诊断用，限长防爆）。
+//
+// 码点对齐（tools#285）：git 的原始字节流按字节尾切会腰斩中文，非法 UTF-8
+// 进错误消息后下游序列化出替换符、且不可 grep（样本存在的唯一目的就是诊断）——
+// 与 harness.Tail 同一条纪律，判据单源 stringx.TruncTailBytes。
 func tail(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return "…" + s[len(s)-n:]
+	out, _ := stringx.TruncTailBytes(s, n)
+	return "…" + out
 }
