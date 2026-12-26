@@ -75,10 +75,19 @@ type Summary struct {
 
 // ScanLine 解析单行 JSONL 事件。非 JSON 行返回 BadLine 样本（其余字段零值）；
 // 合法但非事件的行返回零值 Fact。
+//
+// 合法性判定先于对象形态提取（tools#284）：反序列化进 map 曾把数组/字符串/
+// 数字这些**合法 JSON**判成 BadLine（而 null 恰好成功走零值 Fact，同类输入
+// 两种判法），消费方按 BadLine=「该行不是合法 JSON」上报时把合法行报成坏行。
+// 现在先反序列化进 any 判合法，再断对象形态——非对象一律零值 Fact。
 func ScanLine(line string) Fact {
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &obj); err != nil {
+	var v any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &v); err != nil {
 		return Fact{BadLine: truncateSample(line)}
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return Fact{} // 合法但非对象（数组/字符串/数字/布尔/null）：合法但非事件
 	}
 	var f Fact
 	f.Session = sessionOf(obj)
