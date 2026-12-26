@@ -23,11 +23,13 @@
 package ptc
 
 import (
+	"context"
 	"strings"
 	"time"
 
 	"github.com/dop251/goja"
 	"github.com/oagentkit/toolname"
+	"github.com/oekit/concurrency/async"
 	"github.com/oekit/pkg/encoding"
 	"github.com/oekit/pkg/errors"
 	"github.com/oekit/pkg/slicex"
@@ -214,7 +216,14 @@ const discoverGlobalName = "discover"
 // 口径与 host.<tool> 逐条同款：调用前检查调用数（超限即中断，不记账这次），
 // 调用后按**物化载荷**的字节数记账（含错误路径都没有错误分支可言——发现器
 // 没有 error 返回），超字节即中断收口。
-func mountDiscover(vm *goja.Runtime, d Discoverer, res *Result, maxCalls, maxBytes int) error {
+//
+// 墙钟/ctx 取消也盖住发现器（tools#280）：Discoverer 签名无 ctx，阻塞中的
+// 宿主回调既收不到 runCtx 也收不到 vm.Interrupt（中断只在控制权回到 VM 循环
+// 后生效）——同步直调会把 Run 拖过 deadline 任意久。故发现调用放到 GoSafe
+// goroutine 里跑，本回调 select 结果或 runCtx.Done()：到点即放弃等待并收口
+// （被放弃的发现器跑完后自行退出，不触碰 VM 与 Result）。宿主若需随取消中断
+// 自身 IO，应在自己的发现器实现里设超时。
+func mountDiscover(vm *goja.Runtime, runCtx context.Context, d Discoverer, res *Result, maxCalls, maxBytes int) error {
 	if d == nil {
 		return nil
 	}
@@ -232,7 +241,15 @@ func mountDiscover(vm *goja.Runtime, d Discoverer, res *Result, maxCalls, maxByt
 			// （tools#283）。
 			panic(vm.NewTypeError("发现查询参数须为 JSON 文本或可序列化对象: %v", aerr))
 		}
-		found := d(q)
+		found, ok := discoverWithCtx(runCtx, d, q)
+		if !ok {
+			// 墙钟/ctx 取消到点：补一次 Interrupt（与中断驱动同一 cause）确保
+			// VM 在回调返回后立即收口，不留「恰好跑完当成功返回」的竞态窗。
+			if cause := context.Cause(runCtx); cause != nil {
+				vm.Interrupt(cause)
+			}
+			return goja.Undefined()
+		}
 		// 转成 map 再交出去：goja 未配置 FieldNameMapper 时按**字段原名**暴露
 		// （Name 而非 name），JS 侧读到的是 undefined——模型会以为没查到，
 		// 于是退回逐个试，而那正是本包要替掉的行为。
@@ -263,6 +280,42 @@ func mountDiscover(vm *goja.Runtime, d Discoverer, res *Result, maxCalls, maxByt
 		}
 		return payload
 	})
+}
+
+// discoverOutcome 一次发现调用在独立 goroutine 里的结果（found 或 panic 值）。
+type discoverOutcome struct {
+	found    []Discovered
+	panicVal any
+	panicked bool
+}
+
+// discoverWithCtx 在 GoSafe goroutine 里跑发现器，等它或 runCtx 先到（tools#280）。
+//
+// 返回 ok=false 表示取消先到（调用方放弃等待并收口）。被放弃的 goroutine 仍会
+// 跑完 d(q) 后往**缓冲 1** 的 channel 发送再退出——不会阻塞泄漏，也不触碰
+// VM/Result（并发安全）。发现器 panic 在调用方 goroutine 重抛（与原先同步
+// 调用同归：Run 收口为 host_panic）。
+func discoverWithCtx(runCtx context.Context, d Discoverer, q string) ([]Discovered, bool) {
+	ch := make(chan discoverOutcome, 1)
+	async.GoSafeLabeled("ptc.discover", func() {
+		o := discoverOutcome{}
+		defer func() {
+			if r := recover(); r != nil {
+				o = discoverOutcome{panicVal: r, panicked: true}
+			}
+			ch <- o
+		}()
+		o.found = d(q)
+	})
+	select {
+	case o := <-ch:
+		if o.panicked {
+			panic(o.panicVal)
+		}
+		return o.found, true
+	case <-runCtx.Done():
+		return nil, false
+	}
 }
 
 // discoverPayloadBytes 发现结果物化进 VM 的字节量。
