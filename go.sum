@@ -89,10 +89,10 @@ github.com/oagentkit/guardx v0.34.2 h1:lR7K3vxbl2pmi9u5QqxMRT4+d1O2ncbdOEz1ofolZ
 github.com/oagentkit/guardx v0.34.2/go.mod h1:k9NAdjvSViou4I96WyknoHZ97e4HMiqV97K5xrsGDmI=
 github.com/oagentkit/mcpkit v0.16.3 h1:nHRuEzOTM5EnkUd4QVJLl9w1+YVu9Oma1ngL+3YuU8U=
 github.com/oagentkit/mcpkit v0.16.3/go.mod h1:oYBnRDpTT+6PIVSDRbUApqJPzXJgFXT9dN0BNKhUUak=
-github.com/oagentkit/textx v0.16.0 h1:K4zzwbQ73cFOMXCcscx8VAw2Jk/56BFB+8KpJUTEtrs=
-github.com/oagentkit/textx v0.16.0/go.mod h1:xNSQ6XA/+MYWh373WkNpceW4+a8GJJ11dLZ8Y+9zowg=
-github.com/oagentkit/toolgate v0.19.1 h1:463iexSdFmmprIvN7wKJvI6LuMKvS8pUBizh1TPUyRU=
-github.com/oagentkit/toolgate v0.19.1/go.mod h1:TUjQ5jfMFRHtelZRmgHzNr0GPIUwXNj4xvyOX1W0mTU=
+github.com/oagentkit/textx v0.17.0 h1:DvnOwJLS2lJT4K/e8VpdS1nMlh8dabGQiuFn/oYZfss=
+github.com/oagentkit/textx v0.17.0/go.mod h1:hy5LiA9oflAQ9ani8d/MW8NwTaU8pyxc4wmXMvlyybk=
+github.com/oagentkit/toolgate v0.19.2 h1:ZrWIB1lcL8T1sTNnOufToYz6GDves2EhJ0XArZRyFlc=
+github.com/oagentkit/toolgate v0.19.2/go.mod h1:8O1icFE8lAmNuieCQUK/azEmwrxAs5k3YRsrLdB8Kjo=
 github.com/oagentkit/toolname v0.2.1 h1:NN7kCLLOpPgZEoaNXRwUSD9xf/6Huxg6D/c7yqxxZ+c=
 github.com/oagentkit/toolname v0.2.1/go.mod h1:3/bguO314dsrjqWVQwpiARwkVCUqurSk/Q7HLpYW0jY=
 github.com/oekit/concurrency v0.55.0 h1:yXWzgnWhkTl4CyQomqw4xVPNjgU2p3Z5kj9/I9r5new=
