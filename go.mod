@@ -12,7 +12,7 @@ require (
 	github.com/oagentkit/toolgate v0.19.1
 	github.com/oagentkit/toolname v0.2.1
 	github.com/oekit/concurrency v0.55.0
-	github.com/oekit/logx v0.19.0
+	github.com/oekit/logx v0.19.1
 	github.com/oekit/pkg v0.90.0
 )
 
