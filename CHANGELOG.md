@@ -2,6 +2,698 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.0] — 2026-12-26
+
+### 新增(bgjob)：远程后台作业 marker 协议原语（#106）
+
+jumpserver-exec 手搓的「经 SSH 在远端起脱离会话的长任务 + 轮询 + 收尾」
+协议原语化（提案正文圈定的最小面，不做进程树管理、不做日志轮转）：四条
+实弹坑全部协议化并钉成契约（doc.go 验收项）——
+1. 退出码走 marker 文件（输出路径 + ".rc"）：输出文件早就在场，判终态
+   只认 marker（running/finished+退出码/removed 三态）；
+2. 命令在内层 shell 跑、marker 由外层 wrapper 写：任务内任何 exit 只死
+   内层，\0 照常落 marker（拼进用户命令的写法在裸 exit 上永远 RUNNING）；
+3. marker 路径 Go 侧单源一次拼定、命令整段单引号包裹：".rc 拼进引号内变
+   p.rc.rc、探测永远 RUNNING" 的 P0 活虫在协议层不可能复发；
+4. 清理自证：RUNNING 拒绝且文件原样、FINISHED 后 rm + [ -e ] 自证 REMOVED
+   才报已清理、REMOVED 幂等。
+- Session 小接口收窄为 Exec(string) (stdout, code, err)，宿主各自适配；
+- 边界按提案：不做进程树管理；不做日志轮转（输出重定向由调用方经
+  WithOutputPath 给定，必填、远端绝对路径）；远端契约 POSIX sh + setsid
+  + nohup；
+- 测试经本地真 shell 背书协议（比手搓 fake 模拟远端状态机可信）：
+  exit 3 → finished/3、裸 exit marker 照写、路径含空格/单引号逐字、
+  RUNNING 清理拒绝且文件原样、命令原文钉双层结构与单源拼接。
+Closes oagentkit/tools#106
+
+### 新增(bashguard)：Decision.Redirs 全 AST 重定向事实面，集成方重定向判定免二次解析（#79）
+
+#35 收编 AllCalls 后集成方仍有一项独立判定要做不了：重定向目标检查（cat disk.img > /dev/sda 写块设备走 Stmt.Redirs 不走调用面），此前只能自己再 parse 一遍同一命令（Analyze 内部一次 + 集成方一次）；AllCalls 只收 CallExpr，Redirs 不在其列。
+- Decision 新增 Redirs []RedirInfo：syntax.Walk 全 AST 收集（语句级/子 shell/{...}/$(...) 内全部可见，与判定路径提前返回无关），与 AllCalls 收编动机同型——重复实现会漂、漂的那份决定门禁拦什么
+- RedirInfo 字段：Op 操作符字面 / FD 目标 fd（2> 为 2，{varname}> 为 -1，&> 族记 1）/ Target 目标词字面化（heredoc 为定界符，体不在本结构）/ Dynamic 展开标记 / Read 读侧标记
+- 超长路径头/尾窗 best-effort 收集（重叠区去重，与 AllCalls 同法）；解析失败为空
+- 语义边界：写重定向（Read=false）本身已判非只读，本事实面供非只读之后的目标细分（如 /dev/* 且非 null/zero → 升级处置）；issue 的方案二（上游直接判设备文件）按 issue 意见「前者更好」取方案一，判定策略留给集成方
+回归：TestDecisionRedirsFacts——> /dev/sda 目标事实、2>>/fd、读侧标记、heredoc 定界符、动态目标、&>、子 shell/管道后半/命令替换内可见、超长尾窗收集、集成方设备文件检查示例免二次解析。
+
+### 新增(bashguard)：Decision 增加 OverLength/Unparsed 拒绝判定细分标记（#80）
+
+超长（>MaxCommandLen）与解析失败此前只有 Unevaluated 伞标记（tools#45），集成方无法区分「判定完成没发现风险」与「拒绝判定」——jumpserver-kit 确认门据 AllCalls/Invocations 全空把 10KB 注释填充撑过长度闸、文本里尾随 rm -rf 的命令归 UNKNOWN 免确认（填充绕过实测）。
+- OverLength：len > MaxCommandLen 未进解析器时置位（overlongDecision）
+- Unparsed：解析失败未进 AST 时置位
+- 两者是 Unevaluated 的细分归因（为何没判），置位时伞标记必并存；Unevaluated/OverLength/Unparsed 全 false 才是「判定完成」
+- tools#45 行为不回退：超长仍带头/尾窗 best-effort 不可逆扫描，命中照常置 Destructive 且与细分标记并存；Risk() 语义不变
+回归：TestUnevaluatedRefusalMarkers——超长/解析失败各自置位且互斥、判定完成（只读/写/不可逆/sed 拒）三标记全 false、超长窗口命中 rm -rf 仍 Destructive+OverLength 并存。
+
+### 修复(ptc)：墙钟/ctx 取消可打断阻塞中的 Discoverer（审计 2026-12-26 #280）
+
+mountDiscover 同步直调无 ctx 的 Discoverer：阻塞中的宿主回调既收不到 runCtx
+也收不到 vm.Interrupt（中断只在控制权回到 VM 循环后生效），Run 被拖过 deadline
+任意久，「deadline 到点=中断」在这条路径结构性不可兑现，与 host.<tool> 不对称。
+- mountDiscover 增加 runCtx；发现调用放进 GoSafe goroutine（缓冲 1 channel），
+  回调 select 结果或 runCtx.Done()；取消先到即补一次 Interrupt 并收口返回；
+  被放弃的发现器跑完后自行退出（不触碰 VM/Result）；发现器 panic 仍归 host_panic
+- 新增 ptc/issue280_discover_deadline_test.go 回归（deadline / ctx 取消 / panic 归因）
+
+### 修复(ptc)：MaybeRunChild 启动故障留 stderr 死因并非零退出（审计 2026-12-26 #282）
+
+MaybeRunChild 此前 `_ = runChild(); os.Exit(0)`：fd 无效/协议失败/等 Start 帧失败
+等启动故障被吞，stderr 不写、退出码 0，父侧只看到「退出 0 且未交回结果」，
+ExecutionAborted.Stderr 恒空，启动失败与协议不匹配不可区分。改为打印错误到
+stderr 并 os.Exit(1)。
+- 新增 ptc/issue282_child_stderr_test.go 回归
+
+### 修复(ptc)：discover 不可序列化实参显式 TypeError，不再静默降级空串查询（审计 2026-12-26 #283）
+
+mountDiscover 用 `q, _ := argString(...)` 丢弃错误——循环引用等不可序列化查询被
+降级为空串照常执行发现器，程序把空串检索的结果当自己查询的结果拿走且零信号；
+host.<tool> 同款输入走 TypeError（binding.go）。改为同款显式
+panic(vm.NewTypeError(...))，发现器不执行、不记成功账。
+- 新增 ptc/issue283_discover_arg_test.go 回归
+
+### 修复(ptc)：parseSignature 拒绝包装器保留标识符参数/函数名（审计 2026-12-26 #281）
+
+wrapperSource 生成的包装函数固定使用 __ptcRaw/__ptcO/__ptcName/__ptcLo/__ptcHi，
+形参名原样拼进形参表：__ptcRaw 被遮蔽 ⇒ 每次调用 TypeError；__ptcO 造成自引用
+对象 ⇒ argString 序列化必炸；arguments/undefined/TypeError 同样会破坏元数校验
+与可选槽位守卫。装配期（parseSignature）按保留名单拒绝（binding_signature），
+不再把「怎么调都不对」的绑定挂到宿主上。
+- 新增 ptc/issue281_signature_reserved_test.go 回归
+
+### 修复(workcopy)：deepen 的 tail() 码点对齐，不再腰斩中文 stderr（审计 2026-12-26 #285）
+
+tail() 按字节尾切 git 原始 stderr，切点落在多字节汉字中间时产出非法 UTF-8，
+错误消息经 logredact 上抛后下游序列化出替换符且不可 grep。与 harness.Tail 同
+一条纪律，改调 stringx.TruncTailBytes（rune 对齐，判据单源）。
+- 新增 workcopy/issue_audit_20261226_test.go 回归
+
+### 修复(codexparse)：合法非对象 JSON 行不再判 BadLine（审计 2026-12-26 #284）
+
+ScanLine 此前把行反序列化进 map[string]any 判合法性：数组/字符串/数字这些
+合法 JSON 必失败落 BadLine，而 null 恰好成功走零值 Fact——与包文档
+「非 JSON 行返回 BadLine；合法但非事件的行返回零值 Fact」相悖，且同类输入
+两种判法。改为先反序列化进 any 判合法性，再断对象形态，非对象一律零值 Fact。
+- 新增 acpx/codexparse/issue_audit_20261226_test.go 回归
+
+### 修复(acpx)：opencode/generic(JSON)/mcode 补截断守门（审计 2026-12-26 #279）
+
+单对象 JSON 信封消费方在 stdout 触发 procx 8MB 截断后，解析失败走全文兜底，
+把截断残片连同尾注当「成功的最终回答」返回（err=nil、ExitCode=0）。
+与 gemini（tools#110）同一条 fail-closed 纪律：
+- envelopeResult 增加 truncated 入参（StdoutTruncated 结构化字段），解析失败
+  与空 text 兜底两路均在截断时返回 envelopeTruncatedErr；
+- mcode.finalize 同步接 truncated；
+- 新增 acpx/issue_audit_20261226_test.go 回归（三适配器截断 fail-closed + 未截断
+  兜底对照）。
+
+### 修复(bashguard)：补齐不可逆判定缺口（审计 2026-12-26 八条）
+
+- #270 长选项唯一前缀缩写（git parse-options / GNU getopt_long）按保守方向命中不可逆长旗
+- #271/#278 kill 族与 systemctl kill 的信号等价形态（-KILL/-SIGKILL/-s 9/-n 9/-s9/--signal=SIGKILL）
+- #273 git push --mirror 补入不可逆 flag
+- #274 管道右段裸 shell（stdin 读脚本，curl | sh）判不可逆（AST 管道扫描）
+- #275 init 0/6 与 telinit 0/6 关机族别名
+- #276 shred/blkdiscard/sgdisk --zap-all 抹盘同族
+- #277 git checkout -- / checkout . / restore 默认工作区档（--staged 豁免）
+- 新增表驱动回归测试 bashguard/issue_audit_20261226_test.go
+
+### 修复(bashguard)：「在别处执行」包装器的内层命令按内核判不可逆（#117）
+
+容器/命名空间/切用户/瞬态服务类包装器的内层命令此前不在判定链上，
+docker exec web rm -rf /data 落 write 档而非 destructive，同一效果两档判定：
+- kubectl 登记在不可逆表只认 delete 子命令，exec 使 destructiveKernel 早退；
+- chroot /host /bin/rm 与 systemd-run /bin/rm 的内层是绝对路径，
+  kernelScan 只认裸命令名；
+- su -c 的内核是 shell 文本，argv 定位取不到。
+修法按 issue 主张表驱动：Policy.InnerCmd（名字 → 内层命令定位规则
+InnerCmdLoc），判定面复用既有机制——
+- 定位段交 kernelScan 全 token 扫描（与 #114 find -exec 的 execPayloadScan
+  同法，段内可再包调度器），钩在 destructiveVerdict 规则路径尾部，
+  sudo chroot … 这类外层调度器经 kernelScan 委派同样命中；
+- 段首绝对路径按 basename 再查一次规则；
+- 旗标值形态（su -c/--command/--session-command）按 shell 文本走
+  Analyze 再判，宿主自建规则在值文本里同样生效；
+- 与 #109 的 kernelScan 兜底衔接：docker/podman/nsenter 裸形态本就由
+  全 token 扫描判到，扩表后归因更准（原因串指到包装器与内层），测试
+  收作对照组钉住不退化。
+覆盖 issue 所列 8 类形态：docker/podman exec、kubectl exec 的 --、
+docker run|create image 后、chroot 第二操作数、nsenter -- 后、su -c 值
+再判、systemd-run 首操作数。反证面同钉：内层 grep/ls/可逆 rm 不误报。
+Closes oagentkit/tools#117
+
+### 修复(acpx)：gemini/qwen 错误信封与截断守门 fail-closed（#110）
+
+gemini（及其 fork qwen）自带的信封解析把两种真实错误形态吞成「成功」：
+error 为字符串（{"error":"quota exceeded"}）时 *struct{Message string} 连
+整份 JSON 解析都失败，落进全文兜底；error 为对象但无 message 键
+（{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}）时 message 判据
+不成立，继续走空响应兜底——错误信封原文两种路都被当最终回答返回（err=nil），
+claude#82 同类教训在 gemini 侧复发。stdout 截断（procx 8MB 上限）同样静默
+兜底：单对象 JSON 必然残缺，8MB 残片连同截断尾注被当成功答案全款走 token
+账单——mimo/codex/kimi 的同类守门（tools#83/#94/#105，PR #109）对齐。
+- geminiOut.Error 改 json.RawMessage 单源：error 键存在即失败
+  （envelopeHasError），文案经 envelopeErrMsg 三路收敛（字符串直取 /
+  对象.message / 其它形态原文；无 message 键的对象按原文报）。
+- 主解析失败 ≠ 立即兜底：stdout 命中截断留痕 ⇒ fail-closed 报错；否则只取
+  error 键宽松重析（主解析的失败常是其它字段形态漂移），error 在场如实报错；
+  两者皆无才允许全文兜底（非 JSON 输出场景不变）。空响应兜底同样过截断守门。
+- "error":null 的既有形态不误伤（回归钉住）。
+Closes oagentkit/tools#110
+
+### 修复(workcopy)：在飞刷新的目录并入 Sweep 保护集合（#108）
+
+同 PR 换 head 的增量刷新在 claimStale 里把旧 key 条目从 entries 摘牌
+（防并发 Ensure(旧head) 拿到正被 checkout --force 重写的工作树），而 Sweep
+的保护集合只由 entries 构建——刷新窗口（fetch+checkout，最长 5 分钟）内的
+目录对孤儿扫描不可见，ModTime 过 TTL 即被 os.RemoveAll：正在刷新的工作副本
+被静默删掉，fetch 半路报错、Ensure 回落整次全新浅克隆（大仓最贵一步，增量
+刷新收益归零）；隔天再审时目录早已过 TTL，同一 PR 连续刷新反复踩。
+- Pool 增加在飞集合（inflight）：claimStale 领用即登记、refreshClaim 返回
+  （成功重挂/失败回落两路）注销；Sweep 把在飞目录并入 live——保护集合跟着
+  领用走，而不是让目录对清扫不可见。
+- 回归测试：uploadpack 指到先睡后干的脚本把刷新窗口拉长到可观测，Ensure(新
+  head) 与 Sweep(0) 真并发——在飞目录不得被删、刷新照常完成、复用同一目录
+  （修复前该测试稳定复现「目录被删→回落全新克隆」，日志只有一条误导性的
+  orphan_swept）。
+Closes oagentkit/tools#108
+
+### 修复(bashguard)：find 批量删除形态与 git 家族补不可逆判定（#107）
+
+find 的批量删除形态（-delete / -exec rm -rf）与同效果的 rm -rf 不同档：
+find 登记在只读表、不在不可逆表，判定链两处对「已注册命令」早退
+（destructiveVerdict 无规则即 false、destructiveKernel 把已注册命令的参数
+当数据），rm -rf 写进 -exec 段整体漏出——同一台机器 rm -rf /x 要人工确认、
+find . -exec rm -rf {} + 免确认直接执行。
+- Policy 新增 ExecFlags：flag 载荷是一段内核命令（find -exec CMD … ; / +
+  形态），不可逆判定对每段载荷经 kernelScan 按内核再判——包装不得洗白内核
+  （与 xargs/sudo/env 剥壳同一条纪律），段内还兜住 -exec sudo rm 形态；
+  段界 ";" / "+"（find 语法），缺界取余段保守判定。表驱动而非硬编码 find，
+  -exec 段内核只读（grep）不误报。
+- defaultDestructive 补 find（-delete 不可逆参数；-exec/-execdir/-ok/-okdir
+  为 ExecFlags）与 git 族规则（reset --hard / clean -f / push --force /
+  --force-with-lease / filter-branch）。git 规则同登全局前置旗白名单：
+  splitSubcommand 按本层白名单越过 -C/-c 定位子命令，否则兜底路径把 --force
+  丢在子命令之前，git -C dir push --force 漏判。
+- 负例同钉：git clean -n（dry-run）、git push 不带 --force、git branch -D
+  不在此表。
+Closes oagentkit/tools#107
+
+### 修复(acpx)：部分文本宽容路径过终态/截断守门——陈旧断片不再静默当最终回答成功返回（#105）
+
+- mimo finalize：无终态路径的守门从「text 为空才接管」改为一律接管——
+  吐过部分文本后 step_finish 行被丢（>1MB）或流被截断时，增量片段是陈旧
+  断片，曾以 nil error 成功返回；守门通过时保留无终态宽容路径
+- codex finalize：last-message 文件缺席时 lastText 无论是否非空都过
+  contentLineErr 对账守门——assistant_message 行数 vs 识别数对不上（有行
+  被丢）或截断留痕在场即 fail-closed；条数对齐且无截断时保留宽容路径
+- kimi 同形态同修：assistant 消息行即正文来源，对账守门覆盖空与非空
+  lastAssistant 两条成功路径（tools#83 只在空文本时接管，#105 是其残留面）
+- pi 核查无旁路（守门条件是 !sawAssistant，与文本空否无关），补回归钉住
+- 新增 contentLineErr 正文行对账守门（run.go，包内单源）；回归测试含
+  无终态宽容/条数对齐的反证样本
+
+### 修复(workcopy)：NewPool nil Logger 走 logx.Nop 兜底——建仓成功后不再 panic（#103）
+
+- NewPool(root, nil) 是合法调用形态，但 Log 为 nil interface 时 clone 成功
+  后的首条日志即 nil 指针解引用（panic 发生在建仓成功之后：目录已建、条目
+  未登记）；refresh/Sweep 日志路径同病。修后 nil 走 logx.Nop 静默兜底，与
+  sast.Scan 的 tools#61 修法同一 nil-safe 约定
+- 顺手修正 sast.go 引用不存在的 Pool.logger() 的注释（#103）
+
+### 修复(bashguard)：git reflog delete/expire 与 fsck --lost-found 拒只读门；branch/tag -l 模式列举放行（#102 #104）
+
+- reflog 从普通 ro 叶子改子命令表：裸形态/show/exists 只读，delete/expire
+  等写子命令不在子表即拒——git reflog delete <ref>@{n} 删引用日志条目（#102）
+- fsck 的 --lost-found 移出 SafeFlags（未知即拒）：它把悬空对象写进
+  .git/lost-found/（实测落盘）；其余诊断 flag 保持只读（#102）
+- branch/tag 的 -l/--list 登记 FlagOptional 吃掉紧随的列表模式参数：
+  git tag -l 'v1*' 这类只读列举形态不再被 NoBareOperands 一刀拒；创建/打标
+  与多模式/隔旗形态照拒，无写路径旁路（#104）
+
+### 修复(bashguard)：调度器值旗/表外前置旗不再吞内核——不可逆漏判收口（#100 #101）
+
+- destructiveKernel 改走 kernelScan 全 token 扫描兜底：内核定位失败（sudo -u
+  nobody 的 nobody 是 -u 的值）不再在首个对不上规则的 token 处放行，真正的
+  内核 rm/mkfs/dd 照常判出不可逆（#100）
+- destructiveVerdict 包装剥壳撞上未登记前置旗（env -S/-/--、timeout
+  --kill-after）时同样退化 kernelScan；env -S/--split-string 的值本身是命令
+  行，先原位拆词再剥壳（#101）
+- stripWrapper 的 ConsumeBare 只吃裸操作数：未登记 flag token 不再被当
+  timeout 时长吞掉（剥壳 break 后旗顶替时长位置曾让内核定位整体失真）
+- 保守取舍入注释：值归属不明时把后续位置命中的不可逆命令名也当内核候选，
+  多报只多一次确认；这类形态本就被只读门拒，影响的只是风险档位
+
+### 修复(acpx)：事件流兜底前过终态丢失守门，超长终态行被丢不再把事件流原文当最终回答（#83）
+
+- 109067a
+
+### 修复(acpx)：claude is_error result 如实上抛并接入终态丢失守门（#82 #83）
+
+- 6ea1564
+
+### 修复(bashguard)：sed 只读档深度校验脚本受限文法——w/W/e/r/R 原语不再经裸操作数/-e/-f 放行（#81）
+
+sed 是含 I/O 原语的 mini-language（w/W 写文件、GNU e 与 s///e 执行 shell 命令、r/R 注入外部文件内容），脚本串以裸操作数/-e/--expression/-f 多路到达，flag 白名单+NoBareOperands 只看得到「有没有操作数」，sed -n 'w /tmp/x' /etc/hosts 曾整体判只读（实测文件真被写出）。
+- Policy 新增 CheckArgs 参数深度校验钩子：叶子路径在白名单 flag 消费后调用，收完整 argv，返回非空=非只读原因；实现须自带 fail-closed 纪律
+- sed 表项接 sedArgsCheck：脚本按受限文法整体校验（s///[gpiIMm0-9]/y////p/d + 数字/$/re/ 地址、逗号范围、! 否定、任意分隔符），文法外一律拒（{}块、分支标签、~/+N 扩展地址、未闭合、地址悬空）；w/W/e/r/R 与 s 的 w/e flag 点名拒因；-f/--file 脚本内容静态不可证直接拒；-- 后首操作数按 sed 语义定位脚本，其余裸操作数是输入文件不校验
+- 白名单而非黑名单：w/W/e/r/R 加行地址加 -e/-f 的组合面太大，黑名单漏一则全漏
+回归：TestSedScriptReadOnlyGate——issue 四条复现（w f / 1e id / -e 'w f' / 1w f）全拒，sed -n '1,2p' F 等受限文法内脚本仍只读，env sed 剥壳同判。
+
+### 修复(sast)：semgrep 目标 argv 插 "--" 端界符防 flag 注入；nil Logger 走 logx.Nop 兜底（tools#62、tools#61）
+
+tools#62：聚焦路径是 PR diff 的攻击者可影响清单，PR 可创建 "--exclude"
+这类 POSIX 合法文件名；无端界符时 argparse/click 把 "-" 开头 token 当
+flag，已知取值 flag 静默吞掉后续真实路径——含硬编码密钥的文件被排除出
+扫描（fail-open 规避）。目标清单前插 "--"（semgrep CLI 支持，argparse/
+click 标准行为），"-" 开头文件名照常入扫；FocusPaths 刻意不剔除——
+剔除反而留「改名逃出聚焦扫描」的内容逃出面。与 procx 拒绝 "-" 开头
+argv[0]、badRefName 守卫 --log-opts 同一 argument-injection 纪律。
+tools#61：Scan 的 log 参数无 nil 守卫，宿主按「全空 = 功能关闭」最小
+装配传 nil 即 panic（nil 接口方法调用确定性炸），违反仓内 nil-safe
+logger 约定。Scan 顶部一次守卫：nil 走 logx.Nop 静默兜底（同
+Pool.logger() 口径）。
+测试：TestSemgrepTargetsOptionInert（fake semgrep 落盘 argv，断言全部
+目标含恶意文件名落在 "--" 之后）、TestScanNilLogger（Warn/Info 两条
+打日志路径均传 nil 不 panic），均先红后绿。
+
+### 修复(websearch)：URL 单行化后随 Title/Snippet 一并消毒——多行 URL 不得折断编号列表伪造条目（tools#63）
+
+#49 只消毒了 Title/Snippet，URL 以「承重声明保留原样」为由裸拼；但 URL
+与 Title/Snippet 出自同一半可信结果集，JSON 字符串合法携带 \n：多行 URL
+越出「   <url>」行后，后续文本顶格渲染，「4. …」有序标记即成伪造条目、
+伪指令混进 agent 提示词（issue 实测探针复现）。
+修法：sanitizeURL 把控制字符（C0/C1、DEL、Unicode 行/段分隔符）转 %XX
+百分号转义（RFC 3986 中控制字符唯一合法形态）单行化，再过
+fence.EscapeUntrusted——正形 URL 逐字节不变，「承重保留原样」由消毒的
+内容保持性兑现，不构成豁免。
+测试：TestAsToolSanitizesMultilineURL——多行 URL（伪造编号条目）、
+"-" 开头行（URL 内嵌 + URL 行自身位置两种）、\r/\t 控制字符、
+正形 URL 逐字节保留，先红后绿。
+
+### 修复(websearch)：检索结果过 fence 消毒后再拼 agent 提示词（#49）
+
+根因：AsTool 闭包把 Title/URL/Snippet 原样拼进「N. 标题\n URL\n 摘要」编号
+列表——检索结果的 Title/Snippet 是攻击者可影响的外网内容（SEO 投毒/被抓取
+页面），敌意等级高于仓库内内容（skillkit 对仓库内 description/title 都过
+fence.EscapeUntrusted，本仓输入面更敌对却零消毒）；且输出是编号列表文本，
+snippet 内嵌换行即可伪造编号条目与真实 URL 并列、夹带伪指令（issue 实测
+探针复现：伪造条目「4. 官方安全公告」出现在返回文本中）。
+修法：对齐 skillkit#34 的修法口径——Title 先折叠单行（strings.Fields join）
+再过 fence.EscapeUntrusted（折叠后的行首结构标记由其中和），Snippet 过
+fence.EscapeUntrusted（保留多行、中和行首 markdown 结构：伪造编号条目被插
+零宽空格不再是列表标记）；URL 是承重声明保留原样。消毒中和结构不删内容。
+guardx 已是本仓直接依赖（v0.19.0），fence 子包零新增依赖面。
+测试：TestAsToolSanitizesUntrustedResults（issue 探针同形态：真实条目结构
+保留、Title 折叠不越出条目、伪造编号条目零宽空格中和且内容保留、URL 原样）。
+close #49
+
+### 修复(workcopy)：PR 号补齐 refspec 引用卫生（#47）
+
+根因：prepare 对 key.DefaultBranch 有 fail-fast 的引用名卫生（防 argument
+injection），但同样拼进 git fetch refspec 的 key.Number 完全没有校验——同一
+条 refspec 的两个组成只守了一行。Number 含冒号（如 "1/head:refs/heads/x"）
+时构造出的 refs/pull/1/head:refs/heads/x/head 会被 git fetch 当 src:dst
+refspec 在沙箱克隆内写本地引用（无 shell 注入面，危害限于克隆内引用伪造，
+但守卫不齐是不一致）。
+修法：Ensure 入口对 Number 补纯数字白名单（isPrNumber——三大平台 PR/MR 号
+均为十进制，纯数字即合法形态全集），fail-fast 在建任何目录之前；prepare 与
+refresh 两条 refspec 路径由同一道守卫覆盖。
+测试：TestEnsureRejectsInjectedPRNumber（冒号注入/空号/选项/分号/路径五形态
+拒绝且不产生沙箱目录）。
+close #47
+
+### 修复(acpx)：kimi 中断类执行错不再被部分文本吞掉（#46）
+
+根因：kimi 适配器对 runCLI 的 err 只在 lastAssistant 为空时上抛——只要进程
+被杀前吐过任一条 assistant 消息，超时/取消/被信号杀死的 err 即被吞、整体按
+成功返回。kimi 没有协议终态事件（claude 的 result 事件那类权威），「收到过
+assistant 消息」只是远弱于终态的代理条件：超时被杀时任务并未完成，调用方却
+拿到 nil error + 半截任务文本（ExitCode 是被杀的非零值），无任何 Partial/
+Interrupted 标记可察觉。
+修法：区分 err 类别——isInterruptedExec（procx.ErrTimeout / procx.ErrCanceled /
+exec.ExitError 且 wait status 信号终止）判定「没跑完」的中断类，即使有部分
+文本也如实上抛 err，部分文本挂 RunResult（新增 Interrupted=true 标记）供
+排障；「跑完了但退出码非零」（终态优先，TestKimiExitNonZeroWithResult 钉住
+的既有契约）不走中断路径，行为不变。
+测试：TestKimiInterruptedPropagatesError（超时+部分文本：err 可 errors.Is
+分类、文本与 Interrupted 标记齐备）、TestKimiSignalKillPropagatesError
+（外部信号杀死同走中断路径）。
+close #46
+
+### 修复(bashguard)：超长命令保守收口 + 风险档位单源枚举（#45 #48）
+
+#45 根因：超长命令（>10K）直接返回 Decision{Reason: …}——对只读档是保守
+拒，但对不可逆档是静默放弃：10K+1 字节、前面塞满注释、结尾 rm -rf / 的命令
+Destructive=false，调用方据此不触发二次确认；「判据不可判」与「判了不不可逆」
+被压成同一个信号，且无任何「未扫描」标记供调用方 fail-closed。
+#45 修法：Decision 增加显式 Unevaluated 标记（超长与解析失败两条未进 AST
+的路径都置位，false 不再意味着「已判安全」）；超长路径另做头/尾各 10K 字节
+窗口的 best-effort 解析扫描（payload 位置攻击者可控：头窗覆盖前缀形态、尾窗
+覆盖「垃圾铺垫+尾部收尾」的实测攻击形态，尾窗丢弃截断残缺首行，重叠区调用
+去重），窗口内命中的不可逆动作照常置 Destructive——伪窗口语法破损时作废，
+Unevaluated 标记兜底保守侧。
+#48 根因：bashguard 的不可逆档与 MCP 工具风险注册表是两个各判各的「destructive」
+判定（jms-mcp 实证：锁 tools v0.10.4 错过 v0.11.0 不可逆档与 v0.12.0 AllCalls，
+手维护 20+ 条 per-tool Risk_destructive 注册表又在命令层叠 bashguard——双源
+漂移，不可逆拦截面出现缝隙）。
+#48 修法：档位体系单源化——导出 RiskTier（readonly/write/destructive/
+unevaluated）与 Decision.Risk()（从一次判定推导档位，不可逆 > 未评估 > 只读 >
+写），per-tool 注册表的规则注册进同一张 Table（Destructive 面）即参与全部
+档位判定（含 AllCalls 扫描与内核兜底），命令提取统一走 Decision.AllCalls；
+文档标注与粗粒度风险级（mcpkit low/medium/high）的映射及 v0.10.4→v0.12.0
+迁移注记（CHANGELOG 由生成器产出不可手改，注记落在枚举 godoc）。
+测试：TestOverlongCommandNotFailOpen（尾/头窗口命中、纯垃圾未评估、正常
+命令与解析失败路径）、TestRiskTierSingleSource（四档推导表驱动）、
+TestRiskTierSharedTableRegistration（per-tool 规则注册进表即全档位生效）。
+close #45 close #48
+
+### 修复(bashguard)：不可逆扫描改扫全量 AllCalls + 未注册调度器内核兜底（#44）
+
+根因：destructiveScan 消费的是判定路径提前返回的 Invocations——Analyze 在
+首个非只读语句处 break，未知命令/写重定向/动态展开/控制流一旦前置触礁，
+其后的调用不进扫描序列，后置的 rm -rf / 判不出 Destructive，确认门禁开了
+稳定可复现的旁路（issue 五例全复现）。全量事实集 Decision.AllCalls（#35
+为此收编）就在手边却没被消费。
+修法：
+- destructiveScan 改扫 d.AllCalls（全 AST simple command 集合，管道后半/
+  命令替换/子 shell/块语句全部可见，与判定路径是否提前返回无关）；
+- 补内核兜底 destructiveKernel：AllCalls 不剥包装，sudo/doas 这类不在
+  Commands 表的调度器（内核命令是参数不是语法调用）按内核再判一次——
+  跳过调度器前置 flag 后的首个参数视为内核；已注册命令（echo/git …）的
+  参数是数据不参与（echo rm -rf 不误报），方向保守（多报只是多一次确认）。
+回归测试：TestDestructiveScanConsumesAllCalls（前置触礁五形态全部命中）、
+TestDestructiveThroughUnregisteredDispatcher（sudo/doas 内核兜底 + echo
+数据面不误报 + 无内核不误报）。
+close #44
+
+- 构建：oekit 依赖地板追平——github.com/oekit/concurrency@v0.52.0 github.com/oekit/logx@v0.16.0（跨 org 地板波 reverse_floors）
+- 构建：依赖地板对齐——pkg → v0.61.4
+- 构建：依赖地板对齐——pkg → v0.61.3
+- 构建：解决 go.sum 冲突（rebase 时同 module 两版本取高者）
+- 构建：解决 go.mod 地板冲突（rebase 时同 module 两行版本取高者）
+- 构建：依赖地板对齐——pkg → v0.61.2
+- 构建：依赖地板对齐——pkg v0.60.0 → v0.61.1
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/logx v0.19.1
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/logx` | `v0.19.0` | `v0.19.1` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.90.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.89.1` | `v0.90.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.34.1
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.34.0` | `v0.34.1` |
+| `github.com/oagentkit/toolgate` | `v0.19.0` | `v0.19.1` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.89.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.88.1` | `v0.89.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/concurrency v0.55.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/concurrency` | `v0.54.0` | `v0.55.0` |
+| `github.com/oekit/logx` | `v0.18.0` | `v0.19.0` |
+| `github.com/oekit/pkg` | `v0.87.0` | `v0.88.1` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/concurrency v0.54.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/concurrency` | `v0.52.0` | `v0.54.0` |
+| `github.com/oekit/logx` | `v0.16.0` | `v0.18.0` |
+| `github.com/oekit/pkg` | `v0.85.0` | `v0.87.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/mcpkit v0.16.2
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/mcpkit` | `v0.16.1` | `v0.16.2` |
+| `github.com/oekit/concurrency` | `v0.51.0` | `v0.52.0` |
+| `github.com/oekit/logx` | `v0.15.1` | `v0.16.0` |
+| `github.com/oekit/pkg` | `v0.83.0` | `v0.85.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.85.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.84.0` | `v0.85.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：三方依赖全量升级到最新（2026-12-20）
+
+- .
+由三方依赖升至最新兼容版 + go mod tidy 生成；本地 go build/vet/test 全绿。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/mcpkit v0.16.2
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/mcpkit` | `v0.16.1` | `v0.16.2` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.84.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.83.0` | `v0.84.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.83.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.82.0` | `v0.83.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.25.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.24.6` | `v0.25.0` |
+| `github.com/oekit/pkg` | `v0.47.1` | `v0.48.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——guardx v0.24.6 / concurrency v0.35.0 / pkg v0.47.1
+
+bump_dep_floors 生成的 3 处地板抬升；工具因 TestKimiInterruptedPropag
+flaky 跳过了本仓，手动落地。全量 go test ./... 本轮全绿（该 flake 已
+-count=5 复核为偶发，不构成本改动的回归）。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.24.5
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.24.4` | `v0.24.5` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——guardx v0.24.2 / textx v0.10.8 / runtime v0.12.7（2026-11-11 列车）
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/textx v0.10.7
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/textx` | `v0.10.6` | `v0.10.7` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/runtime v0.12.5
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/runtime` | `v0.12.4` | `v0.12.5` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——基座 v0.38.0/v0.29.0/v0.8.11 + 矩阵 tier0 新 tag（按本仓依赖取齐）
+
+发版时刻地板时效门禁要求追平。
+兼容性实测：go build / go vet / go test -race -count=1 ./... 全绿，go mod tidy -diff 无漂移。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/logx v0.8.10
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/logx` | `v0.8.9` | `v0.8.10` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(deps)：依赖地板追到最新——concurrency v0.28.4 / logx v0.8.9（按本仓依赖取齐）
+
+oekit 基座 v0.28.4 / v0.8.9 落地，发版时刻地板时效门禁要求追平（matrix-tools#188 发版链）。
+兼容性实测：go build / go vet / go test -race -count=1 ./... 全绿，go mod tidy -diff 无漂移。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.37.4
+
+pkg v0.37.4（httpjson NormalizeBaseURL scheme 大小写归一 #239 + refresh_versions）落地，地板同步追平（matrix-tools#188 发版链）。
+兼容性实测：go build / go vet / go test -race -count=1 ./... 全绿，go mod tidy -diff 无漂移。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.23.0
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.20.0` | `v0.23.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG 条目（版本段由下次发版的 `prewrite` 生成）。
+
+- 杂务(build)：补统一 Makefile——本地 ci 门禁与共享 CI 同口径（agentkit#138）
+
+- 文档(ptc)：登记 cgroup v2 内存兜底与 procx 同波统一的裁决
+
+裁决落定（2026-12-13 owner 拍板 / kernel#657 D 组）：ptc 的 cgroup v2
+内存兜底与上游 oekit/pkg/procx.MemGroup 同波统一——本包即统一后的落点，
+不再保留任何本地自建实现；kernel 侧旧自建版（同物异成色：缺
+swap.max=0 封换出这一条真实安全洞）已随 ptc 下沉一并弃用。
+依据：kernel#657 D 组实测——procx 多出 swap.max=0 封换出、页对齐回读核对、
+三策略委托建组、递归清理轮询，kernel 自建版均缺；本仓 ptc/memlimit.go
+已走 procx.NewMemGroup，故本次只做登记，不改行为、不改判定语义。
+两处回写：ptc/memlimit.go 注释 + README 包表 ptc 行。
+
+
+- 格式：gofmt acpx/mimo.go acpx/codex.go bashguard/destructive.go——lint 门禁红
+
 ## [v0.21.0] — 2026-12-13
 
 ### 新增(ptc)：程序式执行后端整体迁入——goja VM + 子进程受控执行（收编 goagent-kernel#658 的 ptc 半件，tools#250）
