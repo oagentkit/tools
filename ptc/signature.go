@@ -64,6 +64,9 @@ func parseSignature(sig string) (parsedSignature, error) {
 	if !toolname.IsJSIdent(ps.name) {
 		return parsedSignature{}, errors.Wrap(ErrInvalidSignature, "函数名不是合法 JS 标识符", "sig", sig)
 	}
+	if isReservedWrapperIdent(ps.name) {
+		return parsedSignature{}, errors.Wrap(ErrInvalidSignature, "函数名是包装器保留标识符", "name", ps.name)
+	}
 	inner := strings.TrimSpace(s[open+1 : len(s)-1])
 	if inner == "" {
 		return ps, nil
@@ -76,6 +79,9 @@ func parseSignature(sig string) (parsedSignature, error) {
 		}
 		if !toolname.IsJSIdent(p) {
 			return parsedSignature{}, errors.Wrap(ErrInvalidSignature, "形参名不是合法 JS 标识符", "param", p)
+		}
+		if isReservedWrapperIdent(p) {
+			return parsedSignature{}, errors.Wrap(ErrInvalidSignature, "形参名是包装器保留标识符", "param", p)
 		}
 		for _, seen := range ps.params {
 			if seen.name == p {
@@ -106,6 +112,23 @@ func parseSignature(sig string) (parsedSignature, error) {
 		}
 	}
 	return ps, nil
+}
+
+// isReservedWrapperIdent 包装器固定使用的标识符（tools#281）：形参名原样拼进
+// wrapperSource 生成的 JS 函数形参表，若与包装器内部引用同名即遮蔽（或造出
+// 自引用对象）——__ptcRaw 被形参遮蔽 ⇒ 每次调用 TypeError；__ptcO 被覆盖后
+// `__ptcO.__ptcO=__ptcO` 造成自引用 ⇒ argString 序列化必炸；arguments 遮蔽
+// 元数校验；undefined 遮蔽可选槽位的 !==undefined 守卫；TypeError 遮蔽元数
+// 报错的异常构造。装配期（parseSignature）即拒，不留「怎么调都不对」的绑定。
+func isReservedWrapperIdent(name string) bool {
+	if strings.HasPrefix(name, "__ptc") {
+		return true
+	}
+	switch name {
+	case "arguments", "undefined", "TypeError":
+		return true
+	}
+	return false
 }
 
 // wrapperSource 生成形参打包 + 元数校验的包装函数。
