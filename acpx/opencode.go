@@ -44,5 +44,5 @@ func (c *OpenCode) Run(ctx context.Context, req RunRequest) (*RunResult, error) 
 		}
 		return nil, err
 	}
-	return envelopeResult(req, "opencode", stdout, stderr, code)
+	return envelopeResult(req, "opencode", stdout, stderr, code, res.StdoutTruncated)
 }
