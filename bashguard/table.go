@@ -213,6 +213,12 @@ func defaultDestructive() map[string]Policy {
 		"mke2fs": {Destructive: true},
 		"mkswap": {Destructive: true},
 		"wipefs": {Destructive: true},
+		// 抹盘同族（tools#276）：shred 作用于块设备即整盘覆写（作用于普通文件
+		// 同样不可找回）；blkdiscard 丢弃设备全部扇区；sgdisk --zap/--zap-all
+		// 销毁主/备 GPT 表与全部分区项。与 wipefs/dd 同族同效。
+		"shred":      {Destructive: true},
+		"blkdiscard": {Destructive: true},
+		"sgdisk":     {DestructiveFlags: []string{"--zap-all", "--zap"}},
 		// dd 写设备：of= 是写目标（if= 只是读源）
 		"dd": {DestructiveArgs: []string{"of="}},
 		// 关机 / 重启 / 换内核：恒不可逆
@@ -221,7 +227,12 @@ func defaultDestructive() map[string]Policy {
 		"poweroff": {Destructive: true},
 		"halt":     {Destructive: true},
 		"kexec":    {Destructive: true},
-		// systemctl：停用/屏蔽服务与关机类子命令
+		// SysV 同效别名（tools#275）：init 0/6 与 telinit 0/6 在 systemd 宿主上
+		// 由 telinit 兼容层接管（等价 poweroff/reboot），SysV 宿主上同样关机/重启。
+		"init":    {DestructiveArgs: []string{"0", "6"}},
+		"telinit": {DestructiveArgs: []string{"0", "6"}},
+		// systemctl：停用/屏蔽服务、关机类与强杀子命令（tools#278：kill 带
+		// SIGKILL 信号与 kill -9 同效，信号词表与 kill 族同款）
 		"systemctl": {Subcommands: map[string]Policy{
 			"disable":  {Destructive: true},
 			"mask":     {Destructive: true},
@@ -229,6 +240,7 @@ func defaultDestructive() map[string]Policy {
 			"reboot":   {Destructive: true},
 			"halt":     {Destructive: true},
 			"kexec":    {Destructive: true},
+			"kill":     {DestructiveArgs: []string{"-9", "KILL", "SIGKILL"}},
 		}},
 		// 递归改权限 / 属主：改完不知道原来是什么（不可复原）
 		"chmod": {DestructiveFlags: []string{"-R", "--recursive"}},
@@ -328,8 +340,16 @@ func defaultDestructive() map[string]Policy {
 			// 前缀）与 --force 同效（DestructiveArgs 前缀匹配覆盖
 			// "+refs/heads/main:…" 整段）；--delete 与 `:refspec`（空 src
 			// refspec）是远端引用删除形态，同一确认门。
-			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete"},
+			// --mirror（tools#273）：把全部 refs 镜像到远端（远端多出的引用被删、
+			// 位置被强移），比 --force 更宽的远端覆写，与强推同档。
+			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "--mirror"},
 				DestructiveArgs: []string{"+", ":"}},
+			// 工作区未提交修改的丢弃（tools#277）：checkout -- <path> / checkout . /
+			// checkout -f 与 restore 的默认工作区档同属「未提交修改不在 reflog、
+			// 无任何找回面」——与 clean -f / reset --hard 同档。restore 的
+			// --staged 单独出现只动 index（可逆），由钩子区分。
+			"checkout":      {DestructiveCheck: gitCheckoutDestructiveCheck},
+			"restore":       {DestructiveCheck: gitRestoreDestructiveCheck},
 			"filter-branch": {Destructive: true},
 			// 引用删除类（tools#174）：branch -d/-D 删分支（-D 强删未合并分支，
 			// 本地删除不可逆——reflog 捞回有有效期且不在所有场景可用）、
