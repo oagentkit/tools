@@ -30,6 +30,8 @@
 package cmdpolicy
 
 import (
+	"strings"
+
 	"github.com/oekit/pkg/errors"
 	"github.com/oekit/pkg/shellx"
 )
@@ -80,29 +82,96 @@ func split(cmdline string) ([]string, error) {
 //
 // 可往返由上游 oekit/pkg/shellx.QuoteArgv 保证（它是分词的逆运算：
 // Split(QuoteArgv(args...)) 必须逐项还原 args，含空参数与特殊字符）。
+//
+// # 换行为什么由本包切
+//
+// 上游 shellx.Split 把 \n 与 \r 一并归入空白（它只拆词、不产出分隔 token），
+// 于是 `git status⏎rm -rf /` 被它拼成一条命令的 5 个 token——`;` 的分隔语义
+// 在换行上整段消失：allow 规则 {{"git"}} 命中整串、forbidden 规则 {{"rm"}}
+// 看不见 `rm`，与「只判整串」同型的 fail-open。
+//
+// 拆词口径归上游，但「换行是不是一条新命令」是判据侧的严格度：这里按未加
+// 引号的换行**先切行**（引号/转义状态与上游同口径，见 splitLines），再逐行
+// 交上游分词与切段。
 func SplitCommands(cmdline string) ([]string, error) {
-	argv, err := split(cmdline)
-	if err != nil {
-		return nil, err
-	}
 	var (
 		segs []string
 		cur  []string
 	)
-	for _, tok := range argv {
-		if isSeparator(tok) {
-			if len(cur) > 0 {
-				segs = append(segs, shellx.QuoteArgv(cur...))
-				cur = cur[:0]
-			}
-			continue
+	flush := func() {
+		if len(cur) > 0 {
+			segs = append(segs, shellx.QuoteArgv(cur...))
+			cur = cur[:0]
 		}
-		cur = append(cur, tok)
 	}
-	if len(cur) > 0 {
-		segs = append(segs, shellx.QuoteArgv(cur...))
+	for _, line := range splitLines(cmdline) {
+		argv, err := split(line)
+		if err != nil {
+			return nil, err
+		}
+		for _, tok := range argv {
+			if isSeparator(tok) {
+				flush()
+				continue
+			}
+			cur = append(cur, tok)
+		}
+		flush() // 换行也是一条命令的结束：行尾未收口的段在此收口
 	}
 	return segs, nil
+}
+
+// splitLines 把命令行按**未加引号的换行**切成若干行（换行本身不进任何一行）。
+//
+// 它只定位分隔换行的位置，**不拆词、不裁剪引号**——拆词仍归上游 shellx.Split；
+// 存在只是为了让换行与 `;` `&&` `||` `|` `&` 一样能把命令行切成多条。
+// 引号与转义状态逐条对齐上游（见 shellx.Split 的「口径」）：
+//
+//   - 单引号内一切原样（含反斜杠与换行）；引号未闭合则整串留在末行，交上游报错；
+//   - 双引号内反斜杠占两个字节（\" 不闭合引号，\<newline> 是行拼接）；
+//   - 裸反斜杠转义下一字符（\<newline> 是续行，不切）。
+//
+// 行尾的 \r 不必处理：上游把它当空白。
+func splitLines(cmdline string) []string {
+	var (
+		lines []string
+		start int
+	)
+	for i := 0; i < len(cmdline); {
+		switch cmdline[i] {
+		case '\'': // 单引号：跳到配对引号之后
+			j := strings.IndexByte(cmdline[i+1:], '\'')
+			if j < 0 { // 引号未闭合：整串交上游报 ErrUnclosedQuote
+				return append(lines, cmdline[start:])
+			}
+			i += 1 + j + 1
+		case '"': // 双引号：反斜杠占两字节
+			i++
+			for i < len(cmdline) {
+				ch := cmdline[i]
+				if ch == '\\' && i+1 < len(cmdline) {
+					i += 2
+					continue
+				}
+				i++
+				if ch == '"' {
+					break
+				}
+			}
+		case '\\': // 裸反斜杠：转义下一字符（含 \<newline> 续行）
+			i += 2
+		case '\n':
+			lines = append(lines, cmdline[start:i])
+			i++
+			start = i
+		default:
+			i++
+		}
+	}
+	if start < len(cmdline) {
+		lines = append(lines, cmdline[start:])
+	}
+	return lines
 }
 
 func isSeparator(tok string) bool {
