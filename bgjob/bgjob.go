@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/oekit/pkg/errors"
@@ -117,7 +118,7 @@ func WithOutputPath(path string) StartOption {
 // 用户命令与路径经 shellQuote 单源包裹后拼进命令串，**不做**任何转义改写：
 // cmd 在远端 shell 里逐字执行（含管道/重定向/引号——那是调用方的命令本体）。
 func Start(ctx context.Context, sess Session, cmd string, opts ...StartOption) (*Job, error) {
-	if sess == nil {
+	if isNilSession(sess) {
 		return nil, errors.Wrap(ErrNilSession, "bgjob")
 	}
 	if strings.TrimSpace(cmd) == "" {
@@ -144,6 +145,20 @@ func Start(ctx context.Context, sess Session, cmd string, opts ...StartOption) (
 		return nil, fmt.Errorf("bgjob: 启动命令退出码 %d: %s", code, strings.TrimSpace(out))
 	}
 	return job, nil
+}
+
+// isNilSession 报告会话是否为 nil 或 typed-nil（接口非 nil、持有 nil 指针）：
+// 只判 sess == nil 会放行 typed-nil，随后在 sess.Exec 上 nil 解引用 panic。
+func isNilSession(s Session) bool {
+	if s == nil {
+		return true
+	}
+	rv := reflect.ValueOf(s)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // Status 探测任务状态：marker 在场 = finished（+ 退出码）；否则输出文件在场
