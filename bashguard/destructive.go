@@ -140,6 +140,59 @@ var devHarmlessSinks = map[string]bool{
 	"random": true, "urandom": true,
 }
 
+// devTargetDestructive 单个候选目标是否「写设备」（tools#316/#320）：经
+// path.Clean 后静态落 /dev/ 且非无害汇点（harmlessDevTarget）⇒ 不可逆设备写。
+// 与 deviceWriteVerdict 同口径：/dev/null、/dev/fd/N、/dev/shm/… 等无害汇点
+// 不误报；/dev/../etc/x 归一后不在 /dev/ 下也不误报。
+func devTargetDestructive(name, target string) string {
+	if !strings.HasPrefix(target, "/dev/") {
+		return ""
+	}
+	clean := path.Clean(target)
+	if !strings.HasPrefix(clean, "/dev/") {
+		return ""
+	}
+	if harmlessDevTarget(strings.TrimPrefix(clean, "/dev/")) {
+		return ""
+	}
+	return fmt.Sprintf("%s 写设备 %s（不可逆设备写）", name, clean)
+}
+
+// teeDeviceDestructiveCheck tee 写设备（tools#316）：tee 的全部语义就是把
+// stdin 写到**操作数**指向的文件——echo x | tee /dev/sda 与 echo x > /dev/sda、
+// dd of=/dev/sda 同效（tools#175 写设备覆盖例的第三种写法）。此前 tee 不在不可逆
+// 表 ⇒ 同一破坏面按写法分两档。操作数逐个过 devTargetDestructive。
+func teeDeviceDestructiveCheck(name string, argv []string) string {
+	for _, a := range argv {
+		if why := devTargetDestructive(name, a); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// cpDeviceDestructiveCheck cp 写设备（tools#320）：cp 的**最后一个操作数**是
+// 写入目标（多源时仍是最后一个；-t/--target-directory 指定时目标目录优先）——
+// cp img /dev/sda 与写重定向 / tee 同效覆写设备。源侧操作数落 /dev/ 是**读**
+// （cp /dev/sda img，与 dd if= 同法）：只看目标，不扫全部操作数。
+func cpDeviceDestructiveCheck(name string, argv []string) string {
+	target := ""
+	if dir, _, ok := innerFlagValue(argv, []string{"-t", "--target-directory"}); ok {
+		target = dir
+	} else {
+		for _, a := range argv {
+			if strings.HasPrefix(a, "-") {
+				continue // flag 与 -- 分隔符不算操作数（目标本身不为 flag 形态）
+			}
+			target = a
+		}
+	}
+	if target == "" {
+		return ""
+	}
+	return devTargetDestructive(name, target)
+}
+
 // harmlessDevTarget /dev/ 下无害目标的判定：整名命中无害汇点，或落入
 // 按前缀族豁免的子树（fd/N 进程描述符、pts/N 伪终端、shm/ 内存文件、
 // tty* 串口/终端族——写它们是 IO 不是设备覆写）。
@@ -709,6 +762,11 @@ func gitCheckoutDestructiveCheck(name string, argv []string) string {
 			return fmt.Sprintf("%s 带 %s（强制丢弃工作区未提交修改，不可找回）", name, a)
 		case a == "." || strings.HasPrefix(a, "./"):
 			return fmt.Sprintf("%s 带 %s（丢弃工作区未提交修改，不可找回）", name, a)
+		case a == "-B":
+			// 强制重置分支引用（tools#318）：-B 创建或**重置**分支到 start，旧
+			// tip 失去引用只剩 reflog——与 branch -f / switch -C 同族（注意与
+			// -f 不同：-B 本身不动工作区，理由文案只说引用面）。
+			return fmt.Sprintf("%s 带 -B（强制重置分支引用，旧 tip 失去引用只剩 reflog）", name)
 		}
 	}
 	return ""
