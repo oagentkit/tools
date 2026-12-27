@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -74,10 +75,26 @@ type wcEntry struct {
 // 与 sast.Scan 的 tools#61 修法同一 nil-safe 约定）：logger 是可选形象，传 nil
 // 不得 panic——曾建仓成功后的首条日志即 nil 指针解引用（目录已建、条目未登记）。
 func NewPool(root string, log logx.Logger) *Pool {
-	if log == nil {
+	if isNilLogger(log) {
 		log = logx.Nop()
 	}
 	return &Pool{Root: root, Log: log, entries: map[string]*wcEntry{}, inflight: map[string]bool{}}
+}
+
+// isNilLogger 报告日志口是否为 nil 或 typed-nil（接口非 nil、持有 nil 指针）：
+// 只判 log == nil 会把 typed-nil 当已注入，随后 Log.Info/Warn 在 nil 接收者
+// 上解引用 panic；typed-nil 与 nil 同口径回落 logx.Nop（与同仓 sast.go 的
+// isNilLogger 同一判据，tools#322）。
+func isNilLogger(l logx.Logger) bool {
+	if l == nil {
+		return true
+	}
+	rv := reflect.ValueOf(l)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // registerRetryMax "登记后丢失"重试上限：条目只可能被 Sweep/refresh 重挂删除，
