@@ -2,8 +2,12 @@ package acpx
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
+
+	pkgprocx "github.com/oekit/pkg/procx"
 )
 
 // TestCodexErrorOverridesPartialText 回归（v0.10.28 审计）：error 事件与部分
@@ -91,5 +95,78 @@ JSONL
 	c.Bin = bin
 	if _, err := c.Run(context.Background(), RunRequest{Prompt: "x"}); err == nil {
 		t.Fatal("turn.failed 必须如实报错（不得静默放行）")
+	}
+}
+
+// TestCodexBuildArgvHeadlessFlags headless 实弹补齐（argus 2026-12-15）：
+// codex exec 在非交互/非受信目录下会撞 approval 交互门与 trust 检查（exit 1），
+// argv 恒补 --skip-git-repo-check 与 -c approval_policy="never"；
+// Model/WorkDir/Sandbox 组合原样保留、互不挤占。
+func TestCodexBuildArgvHeadlessFlags(t *testing.T) {
+	c := NewCodex()
+	c.Bin = "codex"
+	base := c.buildArgv(RunRequest{Prompt: "x"}, "/tmp/last.txt")
+	want := []string{"codex", "exec", "x", "--json", "--output-last-message", "/tmp/last.txt",
+		"--skip-git-repo-check", "-c", `approval_policy="never"`}
+	if !reflect.DeepEqual(base, want) {
+		t.Fatalf("headless argv 不符:\n got=%q\nwant=%q", base, want)
+	}
+	full := c.buildArgv(RunRequest{
+		Prompt:  "x",
+		Model:   "gpt-5",
+		WorkDir: "/w",
+		Sandbox: SandboxReadonly,
+	}, "/tmp/last.txt")
+	joined := strings.Join(full, " ")
+	for _, w := range []string{
+		"--skip-git-repo-check",
+		`-c approval_policy="never"`,
+		"-m gpt-5",
+		"-C /w",
+		"--sandbox read-only",
+	} {
+		if !strings.Contains(joined, w) {
+			t.Fatalf("argv 缺 %q: %v", w, full)
+		}
+	}
+}
+
+// TestCodexExitNonZeroJoinsStreamError exit≠0 且事件流已带结构化失败时，
+// 错误链必须保留真因（而非只有 procx 的 exit-status 尾巴）；超时/取消路径
+// 仍按中断语义上抛，errors.Is 哨兵与原行为不破。
+func TestCodexExitNonZeroJoinsStreamError(t *testing.T) {
+	stdout := `{"type":"error","message":"配额耗尽"}` + "\n"
+	c := NewCodex()
+	_, err := c.Run(context.Background(), RunRequest{
+		Prompt:   "x",
+		Executor: fakeExec{stdout: stdout, err: errors.New("procx: exit status 1")},
+	})
+	if err == nil || !strings.Contains(err.Error(), "配额耗尽") {
+		t.Fatalf("exit≠0 + 事件流失败应上抛真因: %v", err)
+	}
+	if !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("原 err 必须保底留在错误链里: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		base     error
+		sentinel error
+	}{
+		{"timeout", timeoutErr(), pkgprocx.ErrTimeout},
+		{"canceled", canceledErr(), pkgprocx.ErrCanceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := c.Run(context.Background(), RunRequest{
+				Prompt:   "x",
+				Executor: fakeExec{stdout: stdout, err: tc.base},
+			})
+			if !errors.Is(err, tc.sentinel) {
+				t.Fatalf("中断哨兵 errors.Is 应仍成立: %v", err)
+			}
+			if res == nil || !res.Interrupted {
+				t.Fatalf("中断路径应保留 Interrupted 结果: %+v", res)
+			}
+		})
 	}
 }

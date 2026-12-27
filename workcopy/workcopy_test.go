@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -308,6 +309,99 @@ func TestPrRefspec(t *testing.T) {
 	}
 	if got := prRefspec("gitea", "12"); got != "refs/pull/12/head" {
 		t.Fatalf("gitea refspec = %q", got)
+	}
+}
+
+// TestPrRefspecGitcode gitcode 为 GitLab 系 fork：PR head 在
+// refs/merge-requests/<n>/head（refs/pull/<n>/head 不存在，argus 实测 exit 128）。
+func TestPrRefspecGitcode(t *testing.T) {
+	if got := prRefspec("gitcode", "580"); got != "refs/merge-requests/580/head" {
+		t.Fatalf("gitcode refspec = %q", got)
+	}
+	if got := prRefspec("GitCode", "580"); got != "refs/merge-requests/580/head" {
+		t.Fatalf("gitcode refspec 应大小写不敏感: %q", got)
+	}
+}
+
+// envFakeGit 记录每次调用的 GIT_SSL_NO_VERIFY 与 argv 的伪造 git：
+// merge-base 按次数失败（state 计数），其余命令成功。
+func envFakeGit(t *testing.T, probeFailUntil int) string {
+	t.Helper()
+	bin := t.TempDir()
+	probe := filepath.Join(bin, "called")
+	state := filepath.Join(bin, "state")
+	script := "#!/bin/sh\necho \"$GIT_SSL_NO_VERIFY|$@\" >> " + shq(probe) + "\n" +
+		"if [ \"$3\" = \"merge-base\" ]; then\n" +
+		"  n=0\n" +
+		"  if [ -f " + shq(state) + " ]; then read n < " + shq(state) + "; fi\n" +
+		"  n=$((n+1)); echo $n > " + shq(state) + "\n" +
+		"  if [ \"$n\" -lt " + strconv.Itoa(probeFailUntil) + " ]; then exit 1; fi\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return probe
+}
+
+// TestPoolEnsureMergeBaseInsecureTLSPassthrough：Pool.EnsureMergeBase 必须把
+// InsecureTLSOf(key.Platform) 透传到 EnsureMergeBaseTLS（deepen fetch 的
+// GIT_SSL_NO_VERIFY）——此前裸调 EnsureMergeBase 在自签/过期证书平台下
+// deepen fetch 必败、浅历史缺 merge-base（argus 2026-12-14 实弹）。
+func TestPoolEnsureMergeBaseInsecureTLSPassthrough(t *testing.T) {
+	cases := []struct {
+		name      string
+		platform  string
+		insecure  func(string) bool
+		wantFetch bool
+	}{
+		{
+			name:      "insecure-true",
+			platform:  "gitcode",
+			insecure:  func(p string) bool { return p == "gitcode" },
+			wantFetch: true,
+		},
+		{
+			name:      "insecure-false",
+			platform:  "gitea",
+			insecure:  func(p string) bool { return p == "gitcode" },
+			wantFetch: false,
+		},
+		{
+			name:      "insecure-nil",
+			platform:  "gitea",
+			insecure:  nil,
+			wantFetch: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			probe := envFakeGit(t, 2) // 第 2 次 merge-base 起成功 → 恰好一轮 deepen
+			p := NewPool(t.TempDir(), nil)
+			p.InsecureTLSOf = c.insecure
+			key := WorktreeKey{Platform: c.platform, Owner: "o", Repo: "r", Number: "1"}
+			if err := p.EnsureMergeBase(context.Background(), shallowDir(t), key,
+				"main", 10*time.Second); err != nil {
+				t.Fatalf("EnsureMergeBase: %v", err)
+			}
+			fetchLine := ""
+			for _, ln := range strings.Split(readArgv(t, probe), "\n") {
+				if strings.Contains(ln, " fetch ") {
+					fetchLine = ln
+				}
+			}
+			if fetchLine == "" {
+				t.Fatal("浅克隆 merge-base 不可达应触发一轮 deepen fetch")
+			}
+			gotEnv := strings.SplitN(fetchLine, "|", 2)[0]
+			if c.wantFetch && gotEnv != "true" {
+				t.Fatalf("deepen fetch 应透传 GIT_SSL_NO_VERIFY=true: %q", fetchLine)
+			}
+			if !c.wantFetch && gotEnv != "" {
+				t.Fatalf("非 insecure 平台不得注入 GIT_SSL_NO_VERIFY: %q", fetchLine)
+			}
+		})
 	}
 }
 

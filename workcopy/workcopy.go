@@ -272,12 +272,19 @@ func (p *Pool) EnsureMergeBase(ctx context.Context, dir string, key WorktreeKey,
 	if baseURL != "" {
 		inject = append(inject, WithCloneSource(baseURL, key.Owner, key.Repo))
 	}
-	return EnsureMergeBase(ctx, dir, baseBranch, timeout, append(inject, opts...)...)
+	// git.enjoye.top 证书过期 → deepen fetch 严格 TLS 必败 → 浅历史缺
+	// merge-base → OCR range 审查整组 exit1（argus 2026-12-14 20 实弹）：
+	// Pool 持 InsecureTLSOf 却在 deepen 面漏透传（上游仍裸 EnsureMergeBase）。
+	// 与 clone/PR fetch 同纪律走 EnsureMergeBaseTLS。
+	insecureTLS := p.InsecureTLSOf != nil && p.InsecureTLSOf(key.Platform)
+	return EnsureMergeBaseTLS(ctx, dir, baseBranch, timeout, insecureTLS, append(inject, opts...)...)
 }
 
 func prRefspec(platform, number string) string {
 	switch strings.ToLower(platform) {
-	case "gitlab":
+	case "gitlab", "gitcode":
+		// gitcode 为 GitLab 系 fork：PR head 挂在 refs/merge-requests/<n>/head，
+		// refs/pull/<n>/head 不存在（argus v9.10.6 20 环境 PR#580 实测 exit 128）。
 		return fmt.Sprintf("refs/merge-requests/%s/head", number)
 	default:
 		return fmt.Sprintf("refs/pull/%s/head", number)
