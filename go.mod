@@ -7,7 +7,7 @@ toolchain go1.27.2
 require (
 	github.com/cloudwego/eino v0.9.24
 	github.com/dop251/goja v0.0.0-20261218234239-9cb56fad7b37
-	github.com/oagentkit/guardx v0.34.4
+	github.com/oagentkit/guardx v0.34.6
 	github.com/oagentkit/textx v0.17.1
 	github.com/oagentkit/toolgate v0.19.2
 	github.com/oagentkit/toolname v0.2.2
