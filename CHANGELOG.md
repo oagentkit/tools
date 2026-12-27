@@ -2,6 +2,44 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.2] — 2026-12-27
+
+### 修复(acpx)：trimPartialEscape 边界修正——只削落单反斜杠、\u 按完整转义扫描（#302）
+
+根因：中断抢救路径的 trimPartialEscape 两处边界错误吞掉已产出正文：
+- 尾部奇数反斜杠 run 切 s[:i-1]，把 run 前一个合法字节也吞掉
+  （saved to C:\ 抢救成 saved to C，a\\\ 整体吞成空串）；
+- \u 判定用 strings.LastIndex 位置启发式，不感知前导完整 \\ 转义，
+  把 x\\u12 的字面 \u 误判为半个 \uXXXX，切完留尾随反斜杠 ⇒
+  json.Unmarshal 必败 ⇒ salvageTruncatedLine 返回 false 整段残行正文丢失。
+修法：
+- 尾部反斜杠 run 为奇数时只削最后 1 字节（s[:len(s)-1]）；
+- \u 判定改为从左到右按完整转义边界扫描：成对转义整体跳过，只截断
+  真正的 \u 起始且剩余不足 4 位 hex 的半个转义。
+回归：acpx/issue302_test.go TestTrimPartialEscape_Issue302、
+TestSalvageTruncatedLineBoundaries_Issue302、
+TestKimiInterruptedSalvageKeepPartialText_Issue302（Kimi.Run 公开 API 端到端）、
+TestEnvelopePartialTextBoundaries_Issue302、
+TestTrimPartialEscapeNeverLeavesDanglingBackslash_Issue302。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/concurrency v0.55.3
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/concurrency` | `v0.55.2` | `v0.55.3` |
+| `github.com/oekit/logx` | `v0.19.1` | `v0.19.2` |
+| `github.com/oekit/pkg` | `v0.92.0` | `v0.93.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+
 ## [v0.22.1] — 2026-12-27
 
 ### 修复(acpx,workcopy)：上游化 argus 本地 fork 补丁（codex headless/TLS 透传/gitcode）
