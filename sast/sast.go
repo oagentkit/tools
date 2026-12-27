@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,21 @@ type ToolResult struct {
 // maxFindingsPerTool 单工具 findings 封顶（防全仓扫描刷爆合并层）。
 const maxFindingsPerTool = 50
 
+// isNilLogger 报告日志口是否为 nil 或 typed-nil（接口非 nil、持有 nil 指针）：
+// 只判 log == nil 会把 typed-nil 当已注入，随后 log.Info/Warn 在 nil 接收者
+// 上解引用 panic；typed-nil 与 nil 同口径回落 logx.Nop。
+func isNilLogger(l Logger) bool {
+	if l == nil {
+		return true
+	}
+	rv := reflect.ValueOf(l)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface, reflect.Func:
+		return rv.IsNil()
+	}
+	return false
+}
+
 // Scan 执行全部已配置工具，每工具产出一个 ToolResult。dir 为工作副本根；
 // baseRef 非空时 gitleaks 按 origin/<base>..HEAD 提交范围扫描（工作副本已
 // deepen 到 merge-base），为空退化为全仓 --no-git 扫描。paths 为本次审查实际
@@ -85,7 +101,7 @@ const maxFindingsPerTool = 50
 // logx.Nop 静默兜底，workcopy.NewPool 同款，tools#103 修正了此前指向不存在的
 // Pool.logger() 的注释）——Config「全空 = 功能关闭」导向最小装配，传 nil 不得 panic。
 func Scan(ctx context.Context, cfg Config, dir, baseRef string, paths []string, log Logger) []ToolResult {
-	if log == nil {
+	if isNilLogger(log) {
 		log = logx.Nop()
 	}
 	if !cfg.Enabled() {
