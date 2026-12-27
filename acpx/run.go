@@ -188,16 +188,41 @@ func jsonStringBody(s string) string {
 
 // trimPartialEscape 去掉尾部被截断的不完整转义（落单反斜杠 / 半个 \uXXXX）。
 // 留着它 ⇒ JSON 串解码必失败 ⇒ 已写出的正文被连累丢弃。
+//
+// 边界（oagentkit/tools#302）：
+//   - 尾部反斜杠 run 为奇数 ⇒ 最后一个反斜杠是落单转义起始，**只削这 1 字节**
+//     （s[:len(s)-1]）。此前切 s[:i-1] 把合法内容也吞掉：`saved to C:\` 抢救成
+//     `saved to C`（丢 `:`）、`a\\\`（完整 \\ + 悬空 \）吞成空串；
+//   - \uXXXX 判定从左到右按完整转义边界扫描：`\\` 等两字节转义整体跳过，
+//     只截断真正的 `\u` 起始且剩余不足 4 位 hex 的半个转义。此前对最后一个
+//     `\u` 做位置启发式，把 `x\\u12` 里属于完整 `\\` 转义之后的字面 `u` 误判
+//     成半个 `\uXXXX`，切完还留尾随反斜杠 ⇒ 解码必败 ⇒ 整条残行正文全丢。
 func trimPartialEscape(s string) string {
+	// 尾部反斜杠 run：奇数 run 的最后一个反斜杠是落单转义起始，只去这 1 字节。
 	i := len(s)
 	for i > 0 && s[i-1] == '\\' {
 		i--
 	}
 	if (len(s)-i)%2 == 1 {
-		s = s[:i-1] // 落单的续行反斜杠
+		s = s[:len(s)-1]
 	}
-	if k := strings.LastIndex(s, `\u`); k >= 0 && len(s)-k < 6 {
-		s = s[:k] // 不完整的 \uXXXX 转义
+	// 从左到右走完整转义边界：成对转义整体跳过；遇到缺收尾的 `\u` 即截断。
+	for j := 0; j < len(s); j++ {
+		if s[j] != '\\' {
+			continue
+		}
+		if j+1 >= len(s) {
+			// 尾部落单反斜杠已由上面处理；防御性截断（正常路径不应到达）。
+			return s[:j]
+		}
+		if s[j+1] == 'u' {
+			if len(s)-j < 6 {
+				return s[:j] // 不完整的 \uXXXX 转义
+			}
+			j += 5 // 跳过 \uXXXX 的其余 5 字节（循环尾再 ++ ⇒ 共 6 字节）
+			continue
+		}
+		j++ // 两字节完整转义（\\、\"、\n 等）整体跳过
 	}
 	return s
 }
