@@ -342,14 +342,26 @@ func defaultDestructive() map[string]Policy {
 			// refspec）是远端引用删除形态，同一确认门。
 			// --mirror（tools#273）：把全部 refs 镜像到远端（远端多出的引用被删、
 			// 位置被强移），比 --force 更宽的远端覆写，与强推同档。
-			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "--mirror"},
+			// -d 是 --delete 的文档化短名（tools#313）：长名已登记、短名漏登记时
+			// 同一个 flag 的两种写法分落两档（与 #272 长旗缩写同型）。
+			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "-d", "--mirror"},
 				DestructiveArgs: []string{"+", ":"}},
 			// 工作区未提交修改的丢弃（tools#277）：checkout -- <path> / checkout . /
 			// checkout -f 与 restore 的默认工作区档同属「未提交修改不在 reflog、
 			// 无任何找回面」——与 clean -f / reset --hard 同档。restore 的
 			// --staged 单独出现只动 index（可逆），由钩子区分。
-			"checkout":      {DestructiveCheck: gitCheckoutDestructiveCheck},
-			"restore":       {DestructiveCheck: gitRestoreDestructiveCheck},
+			"checkout": {DestructiveCheck: gitCheckoutDestructiveCheck},
+			"restore":  {DestructiveCheck: gitRestoreDestructiveCheck},
+			// switch 是 checkout 的现代等价命令（tools#312）：-f/--force/
+			// --discard-changes 与 checkout -f 同效丢弃工作区未提交修改（#277
+			// 只登记了 checkout/restore，兄弟路径漏迁移）。
+			"switch": {DestructiveFlags: []string{"-f", "--force", "--discard-changes"}},
+			// worktree remove --force 强删脏工作树（tools#314）：--force 即丢弃该
+			// 工作树里的未提交修改/未跟踪文件（无 --force 时 git 自己拒绝），与
+			// checkout -f / clean -f 同类无找回面强删。
+			"worktree": {Subcommands: map[string]Policy{
+				"remove": {DestructiveFlags: []string{"-f", "--force"}},
+			}},
 			"filter-branch": {Destructive: true},
 			// 引用删除类（tools#174）：branch -d/-D 删分支（-D 强删未合并分支，
 			// 本地删除不可逆——reflog 捞回有有效期且不在所有场景可用）、
