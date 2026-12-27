@@ -2,6 +2,107 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.3] — 2026-12-28
+
+### 修复(workcopy)：NewPool 用 isNilLogger 拦截 typed-nil logger——与 sast 同判据回落 logx.Nop（#322）
+
+NewPool 文档承诺「传 nil 不得 panic」（tools#103），但只判 log == nil；
+typed-nil logger 绕过兜底，Ensure/refresh/Sweep 的日志调用在 nil 接收者上
+panic。同仓 sast.Scan 已用 isNilLogger（reflect 判 typed-nil）堵住同一洞口，
+本提交把同一判据补到 workcopy.NewPool，并补回归测试（typed-nil + 超 TTL
+孤儿目录触发 Sweep 回收日志）。
+
+### 修复(bashguard)：不可逆档五处同族缺口——tee/cp 设备写、stash 删除、分支引用重置、push --prune（#316 #317 #318 #319 #320）
+
+#316 tee 写设备：echo x | tee /dev/sda 与写重定向/dd of= 同效（#175 写设备族
+第三种写法）。新增 teeDeviceDestructiveCheck，操作数过 devTargetDestructive。
+#317 git stash clear/drop 删 stash 引用（reflog 随删，无找回入口）。git 不可逆
+子命令表补 stash 的 drop/clear。
+#318 强制重置/覆盖已有分支引用：branch -f/--force/-M、checkout -B、switch
+-C/--force-create（旧 tip 失去引用只剩 reflog，#174 删分支同族）。branch/switch
+旗表补齐，checkout 钩子补 -B 分支。
+#319 git push --prune 按本地删远端多出引用（--delete/--mirror 同效）。push
+DestructiveFlags 补 --prune。
+#320 cp 的最后一个操作数（或 -t/--target-directory 的值）落设备即写设备：
+cp img /dev/sda 与 tee/重定向同效；新增 cpDeviceDestructiveCheck（只看目标，
+源侧 /dev/ 是读不判）。
+回归测试：bashguard/issue_20261228_b_test.go 五个用例（均带对照组）。
+
+### 修复(bashguard)：git 不可逆档三处同族缺口（#312 #313 #314）
+
+#312 git switch 是 checkout 的现代等价命令：-f/--force/--discard-changes
+与 checkout -f 同效丢弃工作区未提交修改（#277 只登记了 checkout/restore），
+switch 未入不可逆子命令表 ⇒ 三条形态全落 write 档。补 switch 子命令
+DestructiveFlags。
+#313 git push -d 是 --delete 的文档化短名：长名已登记、短名漏登记 ⇒ 同一
+flag 的两种写法分落两档。push DestructiveFlags 补 "-d"。
+#314 git worktree remove --force 强删脏工作树（--force 即丢弃该工作树的
+未提交修改/未跟踪文件，无 --force 时 git 自己拒绝），与 checkout -f /
+clean -f 同类无找回面强删。补 worktree 子命令 remove 的 DestructiveFlags。
+回归测试：bashguard/issue_20261228_test.go 三个用例（含对照组）。
+
+### 修复(cmdpolicy)：SplitCommands 按未加引号的换行切段（#310）
+
+SplitCommands 的 godoc 承诺按「; && || | & 与换行」切段，但实现委托的
+上游 shellx.Split 把 \n/\r 归入空白、不产出分隔 token，isSeparator 也不看
+换行 ⇒ 含换行的命令行（多行脚本 / 配置粘贴）返回单段：git status⏎rm -rf /
+变成 'git' 'status' 'rm' '-rf' '/'，逐段取最严的宿主被前缀绕过（allow
+{{"git"}} 命中整串，forbidden {{"rm"}} 看不见 rm）。
+修法：SplitCommands 先按未加引号的换行切行（引号/转义状态对齐上游
+shellx.Split，\<newline> 续行不切），再逐行交上游分词与切段；拆词口径
+仍归上游一处。新增 TestSplitCommandsSplitsUnquotedNewline。
+
+### 修复(bgjob,sast)：Session 与 Logger 的 typed-nil 判据收口
+
+bgjob.Start 只判 sess == nil：typed-nil Session 通过检查后在 sess.Exec 上 nil
+解引用 panic（而非返回 ErrNilSession）。sast.Scan 同题：typed-nil Logger 被当已
+注入，log.Warn/log.Info 时 panic。补 isNilSession/isNilLogger（reflect 判
+Pointer/Map/Slice/Interface/Func），typed-nil 与 nil 同口径。
+Closes #306
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.34.6
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.34.4` | `v0.34.6` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/pkg v0.93.1
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/pkg` | `v0.93.0` | `v0.93.1` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——guardx v0.34.4 / mcpkit v0.16.4 / toolname v0.2.2
+
+由 bump_dep_floors 施作（矩阵地板跑步机例行追平）。只改 go.mod / go.sum；
+本地 go test ./acpx/... 已通过（失败报告为旧状态缓存）。
+
+
+- 测试(bashguard)：sudo 前缀链接 guardx v0.34.3 #323 新语义——产出内核起内层段
+
+地板抬到 guardx v0.34.4 后 UnwrapDispatch("sudo ls -la /data") 返回
+[sudo ls -la /data, ls -la /data]（前缀链普通内核也产出内层段，保证 deny 能命中）；
+同步 issue183 断言。
+
+
 ## [v0.22.2] — 2026-12-27
 
 ### 修复(acpx)：trimPartialEscape 边界修正——只削落单反斜杠、\u 按完整转义扫描（#302）
