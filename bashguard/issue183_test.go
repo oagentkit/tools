@@ -89,7 +89,8 @@ func TestUnwrapDispatchNonDispatchStays_Issue183(t *testing.T) {
 		{"grep -c 不是派发", `grep -c pattern file`},
 		{"shell 无含 c 旗标", `bash --rcfile x setup`},
 		{"裸脚本 operand", `bash script.sh`},
-		{"sudo 内核非派发器", `sudo ls -la /data`},
+		// sudo 前缀链已由 guardx v0.34.3（#323）改为「内核起到段尾」一并产出——
+		// 前缀链普通内核不再是「非派发原样保留」，单独在下方案例断言两段形态。
 		{"-- 终止后 -c 是 operand", `bash -- -c 'rm -rf /data'`},
 		{"引号成组不误判派发头", `echo 'bash -c "rm -rf /"'`},
 	}
@@ -98,6 +99,11 @@ func TestUnwrapDispatchNonDispatchStays_Issue183(t *testing.T) {
 			segsEqual(t, UnwrapDispatch(tc.cmd), []string{tc.cmd})
 		})
 	}
+	// guardx v0.34.3（#323）前缀链普通内核：sudo 后接非派发器也产出「内核起到段尾」内层段，
+	// deny 规则才能命中内层命令（旧语义只留外壳整段）。
+	t.Run("sudo 内核非派发器按前缀链产出内层段", func(t *testing.T) {
+		segsEqual(t, UnwrapDispatch("sudo ls -la /data"), []string{"sudo ls -la /data", "ls -la /data"})
+	})
 	segsEqual(t, UnwrapDispatch(""), []string{})
 	segsEqual(t, UnwrapDispatch("   "), []string{})
 }
