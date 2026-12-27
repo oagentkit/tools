@@ -221,6 +221,12 @@ func defaultDestructive() map[string]Policy {
 		"sgdisk":     {DestructiveFlags: []string{"--zap-all", "--zap"}},
 		// dd 写设备：of= 是写目标（if= 只是读源）
 		"dd": {DestructiveArgs: []string{"of="}},
+		// tee/cp 写设备（tools#316/#320）：写设备族的另两种写法——tee 的操作数
+		// 全是写目标、cp 的最后一个操作数（或 -t 的值）是写目标，静态落 /dev/
+		// 非无害汇点即与 `echo x > /dev/sda`、`dd of=/dev/sda` 同效（#175 已
+		// 论证同一破坏面不得按写法分两档）。
+		"tee": {DestructiveCheck: teeDeviceDestructiveCheck},
+		"cp":  {DestructiveCheck: cpDeviceDestructiveCheck},
 		// 关机 / 重启 / 换内核：恒不可逆
 		"shutdown": {Destructive: true},
 		"reboot":   {Destructive: true},
@@ -344,7 +350,9 @@ func defaultDestructive() map[string]Policy {
 			// 位置被强移），比 --force 更宽的远端覆写，与强推同档。
 			// -d 是 --delete 的文档化短名（tools#313）：长名已登记、短名漏登记时
 			// 同一个 flag 的两种写法分落两档（与 #272 长旗缩写同型）。
-			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "-d", "--mirror"},
+			// --prune（tools#319）：删除本地没有对应引用的全部远端分支，与
+			// --delete / --mirror 同效远端删除。
+			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "-d", "--mirror", "--prune"},
 				DestructiveArgs: []string{"+", ":"}},
 			// 工作区未提交修改的丢弃（tools#277）：checkout -- <path> / checkout . /
 			// checkout -f 与 restore 的默认工作区档同属「未提交修改不在 reflog、
@@ -355,7 +363,9 @@ func defaultDestructive() map[string]Policy {
 			// switch 是 checkout 的现代等价命令（tools#312）：-f/--force/
 			// --discard-changes 与 checkout -f 同效丢弃工作区未提交修改（#277
 			// 只登记了 checkout/restore，兄弟路径漏迁移）。
-			"switch": {DestructiveFlags: []string{"-f", "--force", "--discard-changes"}},
+			// -C/--force-create（tools#318）：分支已存在时重置到 start（旧 tip
+			// 失去引用只剩 reflog）——与 branch -f / checkout -B 同族。
+			"switch": {DestructiveFlags: []string{"-f", "--force", "--discard-changes", "-C", "--force-create"}},
 			// worktree remove --force 强删脏工作树（tools#314）：--force 即丢弃该
 			// 工作树里的未提交修改/未跟踪文件（无 --force 时 git 自己拒绝），与
 			// checkout -f / clean -f 同类无找回面强删。
@@ -367,7 +377,15 @@ func defaultDestructive() map[string]Policy {
 			// 本地删除不可逆——reflog 捞回有有效期且不在所有场景可用）、
 			// tag -d/--delete 删标签、remote remove/rm/delete 删远端登记
 			//（rm 是 git-remote 文档化的 remove 别名）。
-			"branch": {DestructiveFlags: []string{"-d", "-D", "--delete"}},
+			// stash drop/clear（tools#317）：删 stash 引用（reflog 条目随删），
+			// stash 里那份未提交修改没有别的找回入口。
+			"stash": {Subcommands: map[string]Policy{
+				"drop":  {Destructive: true},
+				"clear": {Destructive: true},
+			}},
+			// branch -f/--force/-M（tools#318）：强制重置/覆盖已有分支引用（旧
+			// tip 失去引用只剩 reflog）——与 -d/-D 同一「本地引用删除」族。
+			"branch": {DestructiveFlags: []string{"-d", "-D", "--delete", "-f", "--force", "-M"}},
 			"tag":    {DestructiveFlags: []string{"-d", "--delete"}},
 			"remote": {DestructiveArgs: []string{"remove", "rm", "delete"}},
 		}},
