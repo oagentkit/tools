@@ -324,20 +324,33 @@ func collectCallsIn(root mvdan.Node) []Invocation {
 				dynamic = true
 			}
 		}
-		name := ""
 		argv := make([]string, 0, len(call.Args))
 		for i, w := range call.Args {
+			if i == 0 {
+				continue
+			}
 			s, dyn := literalWord(w)
 			if dyn {
 				dynamic = true
 			}
-			if i == 0 {
-				name = s
-				continue
-			}
 			argv = append(argv, s)
 		}
-		out = append(out, Invocation{Name: name, Args: argv, Dynamic: dynamic})
+		// 命令名逐个花括号候选展开（tools#331）：{rm,} / r{m,m} 在 bash 下展开出
+		// 的 argv 与 rm 逐字相同——候选逐个入列，不可逆扫描才能按真实命令名查表。
+		// 含动态展开的名字保持单个 "<dynamic>" 占位。
+		names := []string{""}
+		if len(call.Args) > 0 {
+			cands, ok := wordLiteralCandidates(call.Args[0])
+			if !ok {
+				dynamic = true
+				names = []string{"<dynamic>"}
+			} else {
+				names = dedupeNonEmpty(cands)
+			}
+		}
+		for _, name := range names {
+			out = append(out, Invocation{Name: name, Args: argv, Dynamic: dynamic})
+		}
 		return true // 继续下探：参数词里可有命令替换 $(cmd)（内层调用是独立 CallExpr）
 	})
 	return out
@@ -425,6 +438,11 @@ func Analyze(cmdStr string, t *Table) Decision {
 		// 在调用事实面上只剩两条独立调用，管道关系只在 AST 里。
 		d.Destructive = true
 		d.DestructiveReason = why
+	} else if ok, why := t.scriptDeliveryVerdict(f); ok {
+		// 第四路吃非 -c/非管道通道送脚本给 shell（tools#332）：here-string /
+		// heredoc 体 / 进程替换 / eval 动态操作数——脚本通道只在 AST 结构里。
+		d.Destructive = true
+		d.DestructiveReason = why
 	}
 	return d
 }
@@ -444,7 +462,7 @@ func (t *Table) overlongDecision(cmdStr string) Decision {
 		OverLength:  true,
 	}
 	seen := map[string]bool{}
-	var pipeWhy string
+	var pipeWhy, scriptWhy string
 	for _, w := range truncatedWindows(cmdStr) {
 		f, err := mvdan.NewParser(mvdan.Variant(mvdan.LangBash)).Parse(strings.NewReader(w), "")
 		if err != nil {
@@ -474,6 +492,11 @@ func (t *Table) overlongDecision(cmdStr string) Decision {
 				pipeWhy = why
 			}
 		}
+		if scriptWhy == "" { // 非 -c/非管道脚本送达通道（tools#332）：同法留证
+			if ok, why := t.scriptDeliveryVerdict(f); ok {
+				scriptWhy = why
+			}
+		}
 	}
 	if ok, why := t.destructiveScan(d.AllCalls, d.Redirs); ok {
 		d.Destructive = true
@@ -481,6 +504,9 @@ func (t *Table) overlongDecision(cmdStr string) Decision {
 	} else if pipeWhy != "" {
 		d.Destructive = true
 		d.DestructiveReason = pipeWhy
+	} else if scriptWhy != "" {
+		d.Destructive = true
+		d.DestructiveReason = scriptWhy
 	}
 	return d
 }
@@ -868,31 +894,308 @@ func splitSubcommand(argv []string, pol Policy) (sub string, rest []string, reas
 	return "", nil, ""
 }
 
-// literalWord 字面化一个词：全字面返回 (text,false)；含展开返回 (拼到一半的文本,true)。
+// literalWord 字面化一个词：全字面返回 (text,false)；含动态展开返回 ("<dynamic>",true)。
+//
+// 等价归一（tools#331）：shell 对词做 quote removal 之后才得到 argv——反斜杠
+// 转义（\rm / r\m / rm \-rf）、bash ANSI-C 引号（$'\x72m'）与花括号展开
+// （{rm,} / r{m,m}）在真实 shell 下展开出的 argv 与裸写法逐字相同。此前直接
+// 输出 AST 节点原文，转义形态落「不在策略表」的未知命令档（不可逆档漏判）。
+// 花括号展开出多个候选时按动态保守处理（只读面 fail-closed）；不可逆面由
+// collectCallsIn 逐个候选名入列后按真实命令名查表。
 func literalWord(w *mvdan.Word) (string, bool) {
+	cands, ok := wordLiteralCandidates(w)
+	if !ok || len(cands) != 1 {
+		return "<dynamic>", true
+	}
+	return cands[0], false
+}
+
+// maxBraceCandidates 花括号展开候选上限：超出按不可静态展开保守处理。
+const maxBraceCandidates = 64
+
+// wordLiteralCandidates 返回词的全部字面展开候选（花括号展开已应用）；
+// ok=false 表示词含动态展开或无法静态展开（序号花括号等）。
+// SplitBraces 会就地改 AST 节点——先浅拷贝 Parts 再调用，避免污染后续遍历。
+func wordLiteralCandidates(w *mvdan.Word) ([]string, bool) {
+	if w == nil {
+		return []string{""}, true
+	}
+	clone := &mvdan.Word{Parts: append([]mvdan.WordPart(nil), w.Parts...)}
+	if !mvdan.SplitBraces(clone) {
+		return literalWordParts(w.Parts)
+	}
+	return expandBraceWord(clone.Parts)
+}
+
+// dedupeNonEmpty 去重并丢弃空候选（bash 花括号展开出的空词会被移除）；
+// 全部为空时保留一个空名占位。
+func dedupeNonEmpty(cands []string) []string {
+	out := make([]string, 0, len(cands))
+	seen := make(map[string]bool, len(cands))
+	for _, c := range cands {
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
+
+// literalWordParts 无花括号展开路径：逐 part 拼字面文本，任一 part 动态即整体动态。
+func literalWordParts(parts []mvdan.WordPart) ([]string, bool) {
 	var b strings.Builder
-	for _, part := range w.Parts {
-		switch p := part.(type) {
-		case *mvdan.Lit:
-			b.WriteString(p.Value)
-		case *mvdan.SglQuoted:
-			b.WriteString(p.Value)
-		case *mvdan.DblQuoted:
-			for _, ip := range p.Parts {
-				if lit, ok := ip.(*mvdan.Lit); ok {
-					b.WriteString(lit.Value)
-				} else {
-					b.WriteString("<dynamic>")
-					return b.String(), true
-				}
+	for _, part := range parts {
+		s, dyn := literalWordPart(part)
+		if dyn {
+			return nil, false
+		}
+		b.WriteString(s)
+	}
+	return []string{b.String()}, true
+}
+
+// expandBraceWord 对已切出 BraceExp 节点的 Parts 做候选笛卡尔积。
+func expandBraceWord(parts []mvdan.WordPart) ([]string, bool) {
+	out := []string{""}
+	for _, part := range parts {
+		if be, ok := part.(*mvdan.BraceExp); ok {
+			branch, ok := braceExpVariants(be)
+			if !ok {
+				return nil, false
 			}
-		default:
-			// ParamExp / CmdSubst / ArithmExp 等：动态
-			b.WriteString("<dynamic>")
-			return b.String(), true
+			out = crossStrings(out, branch)
+			if out == nil {
+				return nil, false
+			}
+			continue
+		}
+		s, dyn := literalWordPart(part)
+		if dyn {
+			return nil, false
+		}
+		for i := range out {
+			out[i] += s
 		}
 	}
-	return b.String(), false
+	return out, true
+}
+
+// braceExpVariants 花括号展开的分支候选；序号形态（{a..b}）不在本判定面，
+// 按不可静态展开返回 ok=false。
+func braceExpVariants(be *mvdan.BraceExp) ([]string, bool) {
+	if be.Sequence {
+		return nil, false
+	}
+	var out []string
+	for _, elem := range be.Elems {
+		cands, ok := wordLiteralCandidates(elem)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, cands...)
+	}
+	if len(out) == 0 || len(out) > maxBraceCandidates {
+		return nil, false
+	}
+	return out, true
+}
+
+// crossStrings 字符串集合笛卡尔积（超上限返回 nil → 判不可静态展开）。
+func crossStrings(a, b []string) []string {
+	if len(a)*len(b) > maxBraceCandidates {
+		return nil
+	}
+	out := make([]string, 0, len(a)*len(b))
+	for _, x := range a {
+		for _, y := range b {
+			out = append(out, x+y)
+		}
+	}
+	return out
+}
+
+// literalWordPart 单个 WordPart 的字面化（含 quote removal 等价归一）。
+func literalWordPart(part mvdan.WordPart) (string, bool) {
+	switch p := part.(type) {
+	case *mvdan.Lit:
+		return unescapeShellLit(p.Value), false
+	case *mvdan.SglQuoted:
+		if p.Dollar {
+			s, ok := decodeANSICQuoted(p.Value)
+			if !ok {
+				return "", true
+			}
+			return s, false
+		}
+		return p.Value, false
+	case *mvdan.DblQuoted:
+		var b strings.Builder
+		for _, ip := range p.Parts {
+			lit, ok := ip.(*mvdan.Lit)
+			if !ok {
+				return "", true
+			}
+			b.WriteString(unescapeDblQuotedLit(lit.Value))
+		}
+		return b.String(), false
+	default:
+		// ParamExp / CmdSubst / ArithmExp / ProcSubst 等：动态
+		return "", true
+	}
+}
+
+// unescapeShellLit 裸字（未加引号）的 POSIX quote removal：反斜杠转义任意字符，
+// 反斜杠+换行是续行（删除）。
+func unescapeShellLit(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			if s[i] == '\n' {
+				continue
+			}
+			b.WriteByte(s[i])
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// unescapeDblQuotedLit 双引号内的反斜杠转义：POSIX 下只有 $ ` " \ 与换行
+// 保留特殊含义，其余反斜杠原样保留（"\rm" 在 bash 下仍是字面 \rm）。
+func unescapeDblQuotedLit(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch next := s[i+1]; next {
+			case '$', '`', '"', '\\':
+				i++
+				b.WriteByte(next)
+				continue
+			case '\n':
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// decodeANSICQuoted 解码 bash $'…' 的 ANSI-C 转义（$'\x72m' / $'\162\155'
+// 即 rm）。未识别转义按 bash 保留反斜杠与字符；畸形/悬挂转义返回 ok=false
+// （判定面按动态保守处理）。
+func decodeANSICQuoted(s string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return "", false
+		}
+		switch c := s[i]; c {
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'e', 'E':
+			b.WriteByte(0x1b)
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			b.WriteByte(c)
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			v := int(c - '0')
+			n := 1
+			for n < 3 && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '7' {
+				i++
+				v = v*8 + int(s[i]-'0')
+				n++
+			}
+			b.WriteByte(byte(v))
+		case 'x':
+			v, n := 0, 0
+			for n < 2 && i+1 < len(s) && isHexDigit(s[i+1]) {
+				i++
+				v = v*16 + hexVal(s[i])
+				n++
+			}
+			if n == 0 {
+				return "", false
+			}
+			b.WriteByte(byte(v))
+		case 'u', 'U':
+			maxN := 4
+			if c == 'U' {
+				maxN = 8
+			}
+			v, n := 0, 0
+			for n < maxN && i+1 < len(s) && isHexDigit(s[i+1]) {
+				i++
+				v = v*16 + hexVal(s[i])
+				n++
+			}
+			if n == 0 || v > 0x10FFFF {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+		case 'c':
+			if i+1 >= len(s) {
+				return "", false
+			}
+			i++
+			ch := s[i] & 0x1f
+			if s[i] == '?' {
+				ch = 0x7f
+			}
+			b.WriteByte(ch)
+		default:
+			// 未识别转义：bash 保留反斜杠与字符本身
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), true
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func hexVal(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	default:
+		return int(c-'A') + 10
+	}
 }
 
 func invocationsAdd(invocations *[]Invocation, inv Invocation) {

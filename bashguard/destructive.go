@@ -864,6 +864,15 @@ func (t *Table) pipeRHSVerdict(y *mvdan.Stmt) (bool, string) {
 // 读脚本）。包装器（env/nohup …）剥壳后判内核；未注册调度器（sudo 等）与
 // kernelScan 同一条保守纪律，扫参数 token 里的 shell 派发器。
 func (t *Table) bareShellHit(name string, argv []string) (bool, string) {
+	// dot/source 内建（tools#333）：管道右段 `… | . /dev/stdin` / `… | source
+	// /dev/stdin` 从 stdin 读脚本执行，与 `… | sh`（#274）同效——右段有操作数
+	// 说明脚本源来自 stdin/文件、内容不可静态见证，保守判不可逆。
+	if name == "." || name == "source" {
+		if len(argv) > 0 {
+			return true, fmt.Sprintf("%s 从管道读入脚本执行（stdin/脚本源不可静态见证，不可逆）", name)
+		}
+		return false, ""
+	}
 	if flags, ok := t.shellDashCFlags(name); ok {
 		if _, _, hasC := innerFlagValue(argv, flags); !hasC {
 			return true, fmt.Sprintf("%s 从管道（stdin）读脚本执行（不可逆）", name)
@@ -893,6 +902,200 @@ func (t *Table) bareShellHit(name string, argv []string) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// scriptDeliveryVerdict 非 -c / 非管道通道把脚本送达 shell 的不可逆判定（tools#332）。
+//
+// shell 派发器（不可逆表里登记 -c 的族）与 eval 的脚本来源不止 -c 值（#134）
+// 与管道 stdin（#274）两条：here-string（<<<）、heredoc 体、进程替换 <(...) /
+// $(...) 与 eval 的动态操作数同样把脚本文本送进 shell。判定在这条 AST 通道上收口：
+//   - 字面 here-string / heredoc 体 → 按 shell 文本 Analyze 再判（与 -c 值同机制）；
+//   - 含 <(...) / $(...) 或动态展开的脚本来源 → 不可静态见证，保守判不可逆；
+//   - eval 的操作数含动态展开 → 脚本源不可静态见证，保守判不可逆。
+//
+// 读侧 heredoc 到非 shell 命令（cat <<'EOF'）是被读入的数据不是脚本，不在本判定面。
+func (t *Table) scriptDeliveryVerdict(f *mvdan.File) (bool, string) {
+	if f == nil {
+		return false, ""
+	}
+	var reason string
+	mvdan.Walk(f, func(n mvdan.Node) bool {
+		if reason != "" {
+			return false
+		}
+		stmt, ok := n.(*mvdan.Stmt)
+		if !ok {
+			return true
+		}
+		call, ok := stmt.Cmd.(*mvdan.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		name, dyn := literalWord(call.Args[0])
+		if dyn {
+			return true
+		}
+		if hit, why := t.evalDynamicOperandVerdict(name, call); hit {
+			reason = why
+			return false
+		}
+		flags, isShell := t.shellDashCFlags(name)
+		if !isShell {
+			return true
+		}
+		argv := make([]string, 0, len(call.Args)-1)
+		for _, w := range call.Args[1:] {
+			s, _ := literalWord(w)
+			argv = append(argv, s)
+		}
+		if _, _, hasC := innerFlagValue(argv, flags); hasC {
+			// -c 旗值自有 tools#134 路径；但动态旗值（bash -c "$(curl …)"）同样
+			// 不可静态见证，按脚本源不可见证保守判不可逆。
+			if why := dynamicDashCPayload(name, call); why != "" {
+				reason = why
+				return false
+			}
+			return true
+		}
+		for _, w := range call.Args[1:] {
+			if wordHasDynamicSource(w) {
+				reason = fmt.Sprintf("%s 的参数含进程替换/命令替换（脚本源不可静态见证，不可逆）", name)
+				return false
+			}
+		}
+		for _, r := range stmt.Redirs {
+			switch r.Op {
+			case mvdan.WordHdoc:
+				if hit, why := t.scriptBodyVerdict(name, "<<<", r.Word); hit {
+					reason = why
+					return false
+				}
+			case mvdan.Hdoc, mvdan.DashHdoc:
+				if hit, why := t.scriptBodyVerdict(name, "<<", r.Hdoc); hit {
+					reason = why
+					return false
+				}
+			case mvdan.RdrIn:
+				if r.Word != nil && wordHasDynamicSource(r.Word) {
+					reason = fmt.Sprintf("%s 的 stdin 重定向含进程替换/命令替换（脚本源不可静态见证，不可逆）", name)
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return reason != "", reason
+}
+
+// scriptBodyVerdict here-string / heredoc 脚本体判定：字面体按 shell 文本再判，
+// 含动态展开按脚本源不可静态见证判不可逆。
+func (t *Table) scriptBodyVerdict(name, op string, body *mvdan.Word) (bool, string) {
+	if body == nil {
+		return false, ""
+	}
+	text, dyn := literalWord(body)
+	if dyn {
+		return true, fmt.Sprintf("%s 的 %s 脚本体含动态展开/替换（脚本源不可静态见证，不可逆）", name, op)
+	}
+	if d := Analyze(text, t); d.Destructive {
+		return true, fmt.Sprintf("%s 的 %s 脚本体不可逆：%s", name, op, d.DestructiveReason)
+	}
+	return false, ""
+}
+
+// evalDynamicOperandVerdict eval 族（InnerOperandShellText）操作数含动态展开时
+// 脚本源不可静态见证（tools#332）：eval "$(curl …)" 曾因字面化占位判非不可逆。
+func (t *Table) evalDynamicOperandVerdict(name string, call *mvdan.CallExpr) (bool, string) {
+	rule, ok := t.destructiveRule(name)
+	if !ok {
+		return false, ""
+	}
+	hasShellText := false
+	for _, r := range rule.InnerCmd {
+		if r.Loc == InnerOperandShellText {
+			hasShellText = true
+			break
+		}
+	}
+	if !hasShellText {
+		return false, ""
+	}
+	for _, w := range call.Args[1:] {
+		if wordHasDynamicPart(w) {
+			return true, fmt.Sprintf("%s 的操作数含动态展开（脚本源不可静态见证，不可逆）", name)
+		}
+	}
+	return false, ""
+}
+
+// dynamicDashCPayload shell -c 旗值是动态词（$(…) / 变量展开）时脚本源不可静态见证。
+func dynamicDashCPayload(name string, call *mvdan.CallExpr) string {
+	words := call.Args[1:]
+	for i, w := range words {
+		tok, dyn := literalWord(w)
+		if dyn {
+			continue
+		}
+		isC := tok == "-c" || tok == "--command" || strings.HasPrefix(tok, "--command=")
+		if !isC && len(tok) > 2 && tok[0] == '-' && tok[1] != '-' && strings.ContainsRune(tok[1:], 'c') {
+			isC = true
+		}
+		if !isC {
+			continue
+		}
+		if strings.HasPrefix(tok, "--command=") {
+			if wordHasDynamicPart(w) {
+				return fmt.Sprintf("%s 的 -c 旗值含动态展开（脚本源不可静态见证，不可逆）", name)
+			}
+			continue
+		}
+		if i+1 < len(words) && wordHasDynamicPart(words[i+1]) {
+			return fmt.Sprintf("%s 的 -c 旗值含动态展开（脚本源不可静态见证，不可逆）", name)
+		}
+	}
+	return ""
+}
+
+// wordHasDynamicSource 词内是否有进程替换 <(...) / 命令替换 $(…)（含双引号内）。
+func wordHasDynamicSource(w *mvdan.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *mvdan.ProcSubst, *mvdan.CmdSubst:
+			return true
+		case *mvdan.DblQuoted:
+			for _, ip := range p.Parts {
+				switch ip.(type) {
+				case *mvdan.ProcSubst, *mvdan.CmdSubst:
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// wordHasDynamicPart 词是否含任何非字面展开（命令替换/参数展开/算术展开 …）。
+func wordHasDynamicPart(w *mvdan.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *mvdan.Lit, *mvdan.SglQuoted:
+		case *mvdan.DblQuoted:
+			for _, ip := range p.Parts {
+				if _, ok := ip.(*mvdan.Lit); !ok {
+					return true
+				}
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // shellDashCFlags 该命令是否登记为 shell 文本派发器（不可逆规则含 -c 的
