@@ -2,6 +2,70 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.5] — 2026-12-30
+
+### 修复(cmdpolicy)：SplitCommands 识别 heredoc 体，不再把正文当命令切段
+
+Refs #334
+- splitLines/SplitCommands 识别<< / <<- heredoc 起始（含引号定界、空格分隔、<<- 制表符缩进）：
+  从起始行之后到定界符独占行之间的正文与定界符行作为数据 token 归入所在命令段，
+  换行与正文里的分隔符不再切段（消除幻影段 "rm -rf /tmp/x" 命中 forbidden 规则）。
+- <<< here-string 体在同一行，不跨行。
+- 定界符行未出现（无法识别收口）维持现状多切（过宽优于旁路）。
+- 新增 cmdpolicy/issue334_test.go 红转绿回归用例（引号定界/写脚本/<<-/后接真 rm/未收口/here-string）。
+
+### 修复(bashguard)：literalWord 等价归一 + 脚本送达通道与管道 dot/source 不可逆判定
+
+Refs #331
+Refs #332
+Refs #333
+- #331 literalWord 补 shell quote removal：裸字反斜杠转义、双引号内 \$ \` \" \\、
+  bash $'…' ANSI-C 解码；花括号展开候选入列（命令名候选逐个参与不可逆查表），
+  只读面多候选按动态保守拒。\rm / r\m / rm \-rf / {rm,} / $'\x72m' 归一到 rm 形态，
+  \echo hi 恢复只读。
+- #332 新增第四路 AST 判定 scriptDeliveryVerdict：shell 派发器经 here-string / heredoc
+  体（字面体按 shell 文本 Analyze）、<(...) / $(...) 参数或 stdin 重定向、eval 动态操作数、
+  -c 动态旗值均判不可逆；读侧 cat <<'EOF' 不受影响。
+- #333 管道右段 dot/source 内建（. /dev/stdin、source /dev/stdin）纳入 bareShellHit，
+  与 curl | sh 同档。
+- 新增 issue_20261229_test.go 红转绿回归用例（含对照组）。
+
+- 杂务(deps)：依赖地板追到最新——github.com/oekit/concurrency v0.55.6
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oekit/concurrency` | `v0.55.5` | `v0.55.6` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+- 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.34.9
+
+| 依赖 | 现地板 | 抬到 |
+|---|---|---|
+| `github.com/oagentkit/guardx` | `v0.34.6` | `v0.34.9` |
+| `github.com/oagentkit/mcpkit` | `v0.16.5` | `v0.16.6` |
+| `github.com/oagentkit/textx` | `v0.17.1` | `v0.18.0` |
+| `github.com/oekit/concurrency` | `v0.55.4` | `v0.55.5` |
+| `github.com/oekit/logx` | `v0.19.3` | `v0.20.0` |
+| `github.com/oekit/pkg` | `v0.93.2` | `v0.94.0` |
+## 为什么
+矩阵的**发版时刻地板时效**门禁（`verify_tag_floor --ref HEAD`）要求：各仓 HEAD
+（= 下次发版会发出去的内容）的依赖地板，相对那一刻的依赖最新版本，不能已落后。
+oekit 基座与矩阵模块都在高频发版 ⇒ 地板是**跑步机**，落后一格就会判红。
+## 兼容性实测
+本工具在提交前跑完 `go build` / `go vet` / `go test -race -count=1 ./...`（全绿才提交）
+与 `go mod tidy -diff`（无漂移）⇒ 改动**只影响依赖版本**，零行为差异。
+只改 `go.mod` / `go.sum` ⇒ 不需要 CHANGELOG **条目**（版本段由发版的 `prewrite` 生成；本仓已有待发版段时，同 PR 会把它重刷到含本次提交——见 PR 正文「待发版段」一节）。
+无站点生成物（该仓不需要）
+
+
 ## [v0.22.4] — 2026-12-28
 
 - 杂务(deps)：依赖地板追到最新——github.com/oagentkit/mcpkit v0.16.5
