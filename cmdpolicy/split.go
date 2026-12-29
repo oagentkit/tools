@@ -93,32 +93,154 @@ func split(cmdline string) ([]string, error) {
 // 拆词口径归上游，但「换行是不是一条新命令」是判据侧的严格度：这里按未加
 // 引号的换行**先切行**（引号/转义状态与上游同口径，见 splitLines），再逐行
 // 交上游分词与切段。
+//
+// # heredoc 体不是命令边界（tools#334）
+//
+// heredoc（<< / <<-，引号定界与空格分隔形态均识别）的正文与定界符行是所在
+// 命令的 stdin 数据，换行不切段：整段 heredoc 留在所属命令段内，正文里的
+// 分隔符 token 不切段。here-string（<<<）体在同一行，不跨行。定界符行没出现
+// （无法识别收口）维持现状多切——过宽（误拒）优于过窄（旁路）。
 func SplitCommands(cmdline string) ([]string, error) {
+	lines := splitLines(cmdline)
 	var (
-		segs []string
+		segs [][]string
 		cur  []string
 	)
 	flush := func() {
 		if len(cur) > 0 {
-			segs = append(segs, shellx.QuoteArgv(cur...))
+			segs = append(segs, append([]string(nil), cur...))
 			cur = cur[:0]
 		}
 	}
-	for _, line := range splitLines(cmdline) {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		argv, err := split(line)
 		if err != nil {
 			return nil, err
 		}
-		for _, tok := range argv {
+		var hds []heredocOp
+		for j := 0; j < len(argv); j++ {
+			tok := argv[j]
 			if isSeparator(tok) {
 				flush()
 				continue
 			}
+			if hd, ok, consumeNext := parseHeredocOp(argv, j); ok {
+				// owner = 当前段（cur 收口后）在 segs 里的下标：heredoc 体是
+				// 该命令的 stdin 数据，归入它的段而不是切成幻影命令。
+				hd.owner = len(segs)
+				hds = append(hds, hd)
+				cur = append(cur, tok)
+				if consumeNext && j+1 < len(argv) {
+					j++
+					cur = append(cur, argv[j])
+				}
+				continue
+			}
 			cur = append(cur, tok)
 		}
-		flush() // 换行也是一条命令的结束：行尾未收口的段在此收口
+		if len(hds) == 0 {
+			flush() // 换行也是一条命令的结束：行尾未收口的段在此收口
+			continue
+		}
+		delimIdxs, ok := findHeredocDelims(lines, i, hds)
+		if !ok {
+			// 定界符行没出现：无法识别 heredoc 收口——维持现状多切
+			//（过宽/误拒优于旁路，与包内「判不了就不放行」同向）。
+			flush()
+			continue
+		}
+		prev := i
+		for k, hd := range hds {
+			var target *[]string
+			if hd.owner < len(segs) {
+				target = &segs[hd.owner]
+			} else {
+				target = &cur
+			}
+			for j := prev + 1; j <= delimIdxs[k]; j++ {
+				appendHeredocLine(target, lines[j])
+			}
+			prev = delimIdxs[k]
+		}
+		flush()
+		i = prev
 	}
-	return segs, nil
+	segsOut := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		segsOut = append(segsOut, shellx.QuoteArgv(seg...))
+	}
+	return segsOut, nil
+}
+
+// heredocOp 一行里识别到的 heredoc 起始（<< / <<-，<<< 不跨行不计）。
+// owner 是正文归属段在 segs 里的下标（cur 在行尾收口后按插入序确定）。
+type heredocOp struct {
+	delim string
+	dash  bool
+	owner int
+}
+
+// parseHeredocOp 识别第 j 个 token 是否 heredoc 起始；consumeNext 表示定界符
+// 是独立下一 token（`<< EOF` 形态）。此处 token 已过上游分词（引号已剥）。
+func parseHeredocOp(argv []string, j int) (hd heredocOp, ok, consumeNext bool) {
+	tok := argv[j]
+	switch {
+	case tok == "<<" || tok == "<<-":
+		if j+1 >= len(argv) {
+			return heredocOp{}, false, false
+		}
+		return heredocOp{delim: argv[j+1], dash: tok == "<<-"}, true, true
+	case strings.HasPrefix(tok, "<<<"):
+		return heredocOp{}, false, false // here-string：体在同一 token，不跨行
+	case strings.HasPrefix(tok, "<<-") && len(tok) > 3:
+		return heredocOp{delim: tok[3:], dash: true}, true, false
+	case strings.HasPrefix(tok, "<<") && len(tok) > 2:
+		return heredocOp{delim: tok[2:]}, true, false
+	}
+	return heredocOp{}, false, false
+}
+
+// findHeredocDelims 从 from 行之后按序定位每个 heredoc 的定界符行；任一未
+// 找到返回 ok=false（调用方维持现状多切）。
+func findHeredocDelims(lines []string, from int, hds []heredocOp) ([]int, bool) {
+	idxs := make([]int, 0, len(hds))
+	pos := from + 1
+	for _, hd := range hds {
+		found := -1
+		for j := pos; j < len(lines); j++ {
+			if heredocLineMatches(lines[j], hd) {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			return nil, false
+		}
+		idxs = append(idxs, found)
+		pos = found + 1
+	}
+	return idxs, true
+}
+
+// heredocLineMatches 定界符行匹配：<<- 先剥行首制表符；容忍 CRLF 的行尾 \r。
+func heredocLineMatches(line string, hd heredocOp) bool {
+	if hd.dash {
+		line = strings.TrimLeft(line, "\t")
+	}
+	return strings.TrimSuffix(line, "\r") == hd.delim
+}
+
+// appendHeredocLine 把 heredoc 正文/定界符行作为数据 token 归入所属段：
+// 不过 isSeparator（正文里的 ; | && 不是命令边界），分词失败（正文可含
+// 未闭合引号等任意文本）时按原文单 token 保留并继续。
+func appendHeredocLine(target *[]string, line string) {
+	argv, err := split(line)
+	if err != nil {
+		*target = append(*target, line)
+		return
+	}
+	*target = append(*target, argv...)
 }
 
 // splitLines 把命令行按**未加引号的换行**切成若干行（换行本身不进任何一行）。
