@@ -11,7 +11,7 @@ require (
 	github.com/oagentkit/textx v0.18.0
 	github.com/oagentkit/toolgate v0.19.2
 	github.com/oagentkit/toolname v0.2.2
-	github.com/oekit/concurrency v0.55.5
+	github.com/oekit/concurrency v0.55.6
 	github.com/oekit/logx v0.20.0
 	github.com/oekit/pkg v0.94.0
 )
