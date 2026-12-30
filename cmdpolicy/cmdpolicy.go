@@ -308,18 +308,23 @@ func (p *Policy) Decide(argv []string) Verdict {
 //
 // # 判定面是全调用 AST，不只第一个 token
 //
-// 前缀判据有三类典型绕过，逐类在此闭合（事实面走上游 bashguard，见 facts.go）：
+// 前缀判据有四类典型绕过，逐类在此闭合（事实面走上游 bashguard，见 facts.go）：
 //
 //   - **多段**：git status; rm -rf / 的前缀是 git——全调用面把 rm 那段也判了，
 //     取最严（SplitCommands 仍保留，供宿主逐段留痕）；
 //   - **命令替换**：echo $(rm -rf /) 里的 rm 是嵌套调用——全调用面看得见它；
 //   - **写重定向**：git status > /etc/passwd 的前缀仍是 git status，而 > 是
-//     语句级事实、不在 argv 里——前缀规则结构上看不见它。
+//     语句级事实、不在 argv 里——前缀规则结构上看不见它；
+//   - **派发器/包装器前缀与绝对路径形态**（tools#355）：env/sudo/nohup/nice/
+//     timeout/setsid/command/exec 前缀、xargs/find -exec 携带命令与 /bin/rm
+//     形态——事实面复用 bashguard.UnwrapDispatch（单源 guardx/permgate）
+//     解包内核调用、按 basename 补候选，与同仓 bashguard.Destructive 同覆盖面。
 //
 // 语义三条：
 //
-//  1. **全调用面取最严**：管道后半、$(…) 嵌套、子 shell、多段里的每次调用
-//     都过一遍前缀规则，取最严者；同等严取名字字典序最小（确定性）。
+//  1. **全调用面取最严**：管道后半、$(…) 嵌套、子 shell、多段以及派发器
+//     解包后的内核调用（含 basename/xargs 载荷候选）每次调用都过一遍前缀
+//     规则，取最严者；同等严取名字字典序最小（确定性）。
 //  2. **事实面下限**：含写重定向、动态展开（$()/反引号/$VAR）或命令承载的
 //     shell 逃逸载荷/不可静态核对的不可逆事实（tools#351）时，裁决**不低于
 //     prompt**——这些语义前缀规则看不见，静默 allow 就是「判据比声明宽」。

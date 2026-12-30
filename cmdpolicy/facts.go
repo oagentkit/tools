@@ -15,6 +15,7 @@
 package cmdpolicy
 
 import (
+	"path"
 	"strings"
 
 	"github.com/oagentkit/tools/bashguard"
@@ -58,6 +59,7 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 		}
 	}
 	f := commandFacts{}
+	seen := map[string]bool{}
 	appendCall := func(name string, args []string) {
 		if name == "" {
 			return
@@ -65,6 +67,11 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 		argv := make([]string, 0, len(args)+1)
 		argv = append(argv, name)
 		argv = append(argv, args...)
+		key := strings.Join(argv, "\x00")
+		if seen[key] {
+			return
+		}
+		seen[key] = true
 		f.calls = append(f.calls, argv)
 	}
 	for _, inv := range d.AllCalls {
@@ -75,7 +82,7 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 			// 只有赋值没有命令（FOO=bar）：不构成调用，不进判定面。
 			continue
 		}
-		appendCall(inv.Name, inv.Args)
+		appendKernelCandidates(inv.Name, inv.Args, appendCall)
 		// 解释器自派发（tools#345）：-c/-e 内联代码或 stdin 脚本文本不可
 		// 静态核对，按事实面下限抬到 prompt（不得静默 allow）。
 		if bashguard.InterpreterCommand(inv.Name) && d.Destructive {
@@ -103,6 +110,17 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 				f.dynamic = true
 			}
 		}
+	}
+	// 派发器/包装器前缀与绝对路径形态（tools#355）：复用同仓 bashguard.
+	// UnwrapDispatch（单源在 guardx/permgate）把 env/sudo/nohup/nice/timeout/
+	// setsid/command/exec 等前缀剥开后的内层命令一并入列；原段恒保留，判定
+	// 取最严，解包只可能多并调用、不会放松。
+	for _, seg := range bashguard.UnwrapDispatch(cmdline) {
+		argv, serr := split(seg)
+		if serr != nil || len(argv) == 0 {
+			continue
+		}
+		appendKernelCandidates(argv[0], argv[1:], appendCall)
 	}
 	// 命令承载环境赋值与 shell 逃逸载体（tools#350 #351）：按 shell 执行的内层
 	// 命令文本解析成调用事实入列（forbidden 前缀规则可见）；解析不了的按不可
@@ -157,4 +175,122 @@ func hasGitEditorEnv(cmdline string) bool {
 		}
 	}
 	return false
+}
+
+// appendKernelCandidates 把一次调用及其内核候选补进调用面（tools#355）：
+// 外层调用原样保留；绝对路径命令名按 basename 另出一条（/bin/rm → rm）；
+// xargs / find -exec 携带的命令名与 exec 内建后缀作为内核候选补进。
+func appendKernelCandidates(name string, args []string, appendCall func(string, []string)) {
+	if name == "" {
+		return
+	}
+	appendCall(name, args)
+	base := path.Base(name)
+	if base != name {
+		appendCall(base, args)
+	}
+	switch base {
+	case "xargs":
+		if k, kargs, ok := xargsInnerCommand(args); ok {
+			appendCall(k, kargs)
+			if kb := path.Base(k); kb != k {
+				appendCall(kb, kargs)
+			}
+		}
+	case "exec":
+		if k, kargs, ok := execInnerCommand(args); ok {
+			appendCall(k, kargs)
+		}
+	case "find":
+		for _, seg := range findExecSegments(args) {
+			if len(seg) > 0 {
+				appendCall(seg[0], seg[1:])
+			}
+		}
+	}
+}
+
+// xargsInnerCommand 取 xargs 携带的命令（首个非 flag token）及其后参数；
+// flag 值归属按 xargs 已知带值旗跳过（未知 flag 保守只跳自身）。
+func xargsInnerCommand(args []string) (string, []string, bool) {
+	boolFlags := map[string]bool{
+		"-r": true, "-0": true, "-t": true, "-p": true, "-x": true, "-l": true,
+		"--no-run-if-empty": true, "--null": true, "--verbose": true,
+		"--interactive": true, "--exit": true,
+	}
+	valueFlags := map[string]bool{
+		"-d": true, "-E": true, "-n": true, "-P": true, "-L": true, "-I": true,
+		"-J": true, "-S": true, "-s": true, "-a": true,
+		"--delimiter": true, "--eof": true, "--max-args": true, "--max-procs": true,
+		"--max-lines": true, "--replace": true, "--max-chars": true,
+		"--arg-file": true, "--process-slot-var": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) && args[i+1] != "" {
+				return args[i+1], args[i+2:], true
+			}
+			return "", nil, false
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			if !boolFlags[a] && valueFlags[a] {
+				i++ // 跳带值旗的独立值
+			}
+			continue
+		}
+		if a == "" {
+			continue
+		}
+		return a, args[i+1:], true
+	}
+	return "", nil, false
+}
+
+// execInnerCommand 取 shell 内建 exec 的内核命令（跳过前置 flag 与 -a 名）。
+func execInnerCommand(args []string) (string, []string, bool) {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if a == "-a" && i+1 < len(args) {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			i++
+			continue
+		}
+		break
+	}
+	if i < len(args) && args[i] != "" {
+		return args[i], args[i+1:], true
+	}
+	return "", nil, false
+}
+
+// findExecSegments 取 find -exec/-execdir/-ok/-okdir 的载荷命令段（以 ; 或 + 收界）。
+func findExecSegments(args []string) [][]string {
+	var out [][]string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			j := i + 1
+			var seg []string
+			for ; j < len(args); j++ {
+				if args[j] == ";" || args[j] == "+" {
+					break
+				}
+				seg = append(seg, args[j])
+			}
+			if len(seg) > 0 {
+				out = append(out, seg)
+			}
+			i = j
+		}
+	}
+	return out
 }
