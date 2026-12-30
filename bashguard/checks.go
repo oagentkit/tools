@@ -46,6 +46,8 @@ func init() {
 
 // shellPayloadVerdict 一段以参数/赋值携带的 shell 命令文本按不可逆再判：
 // 字面文本走 Analyze；动态占位或不可静态解析按不可静态见证保守处理。
+// 载荷未命中只读表（既非只读也非已知可逆）时同样按不可逆档确认（tools#364）：
+// 配置值/载体值经 shell 执行，静态不可证其只读就不直通（多报只多一次确认）。
 func shellPayloadVerdict(label, val string) string {
 	if val == "" {
 		return ""
@@ -59,6 +61,9 @@ func shellPayloadVerdict(label, val string) string {
 	}
 	if d.Unevaluated {
 		return fmt.Sprintf("%s 不可静态评估（按不可逆档确认）", label)
+	}
+	if !d.ReadOnly {
+		return fmt.Sprintf("%s 未命中只读表（shell 执行载荷不可静态证只读，按不可逆档确认）", label)
 	}
 	return ""
 }
@@ -151,9 +156,10 @@ func sedScripts(argv []string) []string {
 	return out
 }
 
-// gitPayloadDestructiveCheck git 以参数携带 shell 命令的入口（tools#347 #350）：
-// -c alias.*=!CMD / core.editor=CMD / core.sshCommand / diff.external /
-// core.pager 等值、以及 git config alias.* '!CMD' 定义。
+// gitPayloadDestructiveCheck git 以参数携带 shell 命令的入口（tools#347 #350
+// #364）：-c alias.*=!CMD / core.editor=CMD / core.sshCommand / diff.external /
+// core.pager / diff.*.textconv|command / filter.*.clean|smudge|process /
+// difftool.*.cmd / mergetool.*.cmd 等值、以及 git config 定义。
 func gitPayloadDestructiveCheck(name string, argv []string) string {
 	for _, payload := range gitCommandPayloads(name, argv) {
 		if why := shellPayloadVerdict("git 参数携带的命令", payload); why != "" {
@@ -250,8 +256,26 @@ func gitConfigKeyPayload(key, val string) string {
 		if strings.HasPrefix(val, "!") {
 			return strings.TrimSpace(strings.TrimPrefix(val, "!"))
 		}
+	// tools#364：值经 shell 执行的驱动/过滤键族。diff.<driver>.textconv 由 git
+	// 经 shell 执行（textconv 过滤器），diff.<driver>.command 是外部 diff 驱动；
+	// filter.<driver>.clean/smudge/process 在 checkout/add 时执行；difftool /
+	// mergetool 的 <tool>.cmd 是自定义工具命令。键/段名大小写已由调用方归一。
+	case configKeyFamily(key, "diff.", ".textconv"),
+		configKeyFamily(key, "diff.", ".command"),
+		configKeyFamily(key, "filter.", ".clean"),
+		configKeyFamily(key, "filter.", ".smudge"),
+		configKeyFamily(key, "filter.", ".process"),
+		configKeyFamily(key, "difftool.", ".cmd"),
+		configKeyFamily(key, "mergetool.", ".cmd"):
+		return val
 	}
 	return ""
+}
+
+// configKeyFamily 配置键是否属「前缀 + 非空段名 + 后缀」族（tools#364）：
+// 段名不允许为空（diff..textconv 不是合法驱动键）。
+func configKeyFamily(key, prefix, suffix string) bool {
+	return len(key) > len(prefix)+len(suffix) && strings.HasPrefix(key, prefix) && strings.HasSuffix(key, suffix)
 }
 
 // gitConfigPayload 单条 git 配置赋值 key=value 的命令载荷提取。

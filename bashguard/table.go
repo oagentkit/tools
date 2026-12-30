@@ -45,6 +45,9 @@ func defaultCommands() map[string]Policy {
 	roNoBare := func(flags map[string]FlagKind, unsafe ...string) Policy {
 		return Policy{ReadOnly: true, SafeFlags: flags, UnsafeFlags: unsafe, NoBareOperands: true}
 	}
+	roMaxBare := func(flags map[string]FlagKind, max int, unsafe ...string) Policy {
+		return Policy{ReadOnly: true, SafeFlags: flags, UnsafeFlags: unsafe, MaxBareOperands: max}
+	}
 	bools := func(flags ...string) map[string]FlagKind {
 		m := map[string]FlagKind{}
 		for _, f := range flags {
@@ -82,11 +85,12 @@ func defaultCommands() map[string]Policy {
 		// command 是命令派发元字符：必须 Wrapper 化（剥 flag 后按内核命令判
 		// 定）——此前无 Wrapper 无子命令表，`command git push` 的裸操作数被当
 		// 不透明数据放行、判只读（第六轮审计 C 级）
-		"command":  {Wrapper: true, SafeFlags: bools("-v", "-V", "-p")},
-		"uname":    ro(with(bools("-a", "-s", "-n", "-r", "-v", "-m", "-p", "-i", "-o"), "-K", "string")),
-		"id":       ro(with(bools("-u", "-g", "-G", "-n", "-r", "-Z", "-z"), "-a", "bool")),
-		"whoami":   ro(bools()),
-		"hostname": ro(bools("-f", "-s", "-i", "-I", "-a", "-d", "-y", "-n")),
+		"command": {Wrapper: true, SafeFlags: bools("-v", "-V", "-p")},
+		"uname":   ro(with(bools("-a", "-s", "-n", "-r", "-v", "-m", "-p", "-i", "-o"), "-K", "string")),
+		"id":      ro(with(bools("-u", "-g", "-G", "-n", "-r", "-Z", "-z"), "-a", "bool")),
+		"whoami":  ro(bools()),
+		// hostname 裸操作数即新主机名（写，tools#364）→ NoBareOperands；-f/-s 等是查询
+		"hostname": roNoBare(bools("-f", "-s", "-i", "-I", "-a", "-d", "-y", "-n")),
 		"pwd":      ro(bools("-L", "-P")),
 		// date：-s/--set 设系统时钟=写（GNU 形态）；macOS 裸操作数设时钟
 		//（031812002025）→ NoBareOperands，+FORMAT 格式串豁免；-r 消费文件名
@@ -106,11 +110,13 @@ func defaultCommands() map[string]Policy {
 		"sha1sum":   ro(bools("-b", "-c", "--tag", "-t", "-z", "--quiet", "--strict", "--status", "--warn")),
 		"base64":    ro(bools("-d", "-D", "-e", "-i", "-n", "-u")),
 		"sort":      ro(with(bools("-b", "-d", "-f", "-g", "-i", "-M", "-h", "-n", "-r", "-R", "-c", "-C", "-u", "-V", "-k", "-t", "-m", "-s", "-z", "-S"), "-T", "string", "--parallel", "string"), "-o", "-o="), // -o 输出文件=写（含折叠 -ro 形态）
-		"uniq":      ro(with(bools("-c", "-d", "-D", "-u", "-i", "-s", "-z"), "-f", "string", "-w", "string")),
-		"cut":       ro(with(bools("-b", "-c", "-f", "-d", "-s", "-z", "--complement"), "-n", "string", "--output-delimiter", "string")),
-		"tr":        ro(bools("-c", "-C", "-d", "-s", "-t", "-u")),
-		"rev":       ro(bools()),
-		"column":    ro(bools("-t", "-s", "-c", "-n", "-e", "-H", "-R", "-r", "-V", "-N", "-E", "-g", "-F", "-L", "-J")),
+		// uniq 用法 [OPTION]... [INPUT [OUTPUT]]：至多一个位置操作数才只读，第二个是
+		// 输出文件（创建/截断后写，tools#364）→ MaxBareOperands=1
+		"uniq":   roMaxBare(with(bools("-c", "-d", "-D", "-u", "-i", "-s", "-z"), "-f", "string", "-w", "string"), 1),
+		"cut":    ro(with(bools("-b", "-c", "-f", "-d", "-s", "-z", "--complement"), "-n", "string", "--output-delimiter", "string")),
+		"tr":     ro(bools("-c", "-C", "-d", "-s", "-t", "-u")),
+		"rev":    ro(bools()),
+		"column": ro(bools("-t", "-s", "-c", "-n", "-e", "-H", "-R", "-r", "-V", "-N", "-E", "-g", "-F", "-L", "-J")),
 		// sed 是含 I/O 原语的 mini-language（w/W 写文件、e/s///e 执行命令）：
 		// ReadOnly 只覆盖脚本本体过受限文法（CheckArgs 深度校验脚本内容，
 		// tools#81——flag 表与 NoBareOperands 看不到脚本串里的 w/W/e/r/R）；
