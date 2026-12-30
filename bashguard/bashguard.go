@@ -184,6 +184,11 @@ type Invocation struct {
 	Name    string
 	Args    []string
 	Dynamic bool // 含动态词（argv 非字面）
+	// DynamicName 命令名本身含动态展开（$()/反引号/参数展开/数组元素等，
+	// tools#342）：命令目标不可静态判定。与 Dynamic（参数动态）区分——
+	// echo $(date) 的动态在参数不在命令名，不得据此升档；不可逆扫描对
+	// DynamicName 占位保守判不可逆（与 #332「脚本源不可静态见证」同口径）。
+	DynamicName bool
 }
 
 // RedirInfo 重定向事实（观测面，tools#79）。
@@ -324,32 +329,77 @@ func collectCallsIn(root mvdan.Node) []Invocation {
 				dynamic = true
 			}
 		}
-		argv := make([]string, 0, len(call.Args))
-		for i, w := range call.Args {
-			if i == 0 {
+		// 实参位多候选花括号展开（tools#348）：rm {-rf,/tmp/x} / rm -{r,f} …
+		// 在 bash 下展开出的 argv 与 rm -rf /tmp/x 逐字同效——候选按有界笛卡尔
+		// 积逐个成组入列，不可逆规则的旗标判据才能看到真实 argv（此前多候选
+		// 词被 literalWord 折叠成 "<dynamic>"，-r 永远查不到）。超上限保持
+		// 现有动态占位保守处理（不生成爆炸候选）。
+		argSets := [][]string{{}}
+		braceDyn := false
+		var argWords []*mvdan.Word
+		if len(call.Args) > 1 {
+			argWords = call.Args[1:]
+		}
+		for _, w := range argWords {
+			cands, ok := wordLiteralCandidates(w)
+			if !ok || len(cands) == 0 {
+				dynamic = true
+				for i := range argSets {
+					argSets[i] = append(argSets[i], "<dynamic>")
+				}
 				continue
 			}
-			s, dyn := literalWord(w)
-			if dyn {
-				dynamic = true
+			if len(cands) != 1 {
+				braceDyn = true
 			}
-			argv = append(argv, s)
+			if len(argSets)*len(cands) > maxBraceCandidates {
+				dynamic = true
+				for i := range argSets {
+					argSets[i] = append(argSets[i], "<dynamic>")
+				}
+				continue
+			}
+			next := make([][]string, 0, len(argSets)*len(cands))
+			for _, base := range argSets {
+				for _, cand := range cands {
+					row := make([]string, 0, len(base)+1)
+					row = append(row, base...)
+					row = append(row, cand)
+					next = append(next, row)
+				}
+			}
+			argSets = next
+		}
+		if braceDyn {
+			// 保持旧有 Dynamic（多候选 = 非字面）信号：只读/事实面保守方向不变。
+			dynamic = true
 		}
 		// 命令名逐个花括号候选展开（tools#331）：{rm,} / r{m,m} 在 bash 下展开出
 		// 的 argv 与 rm 逐字相同——候选逐个入列，不可逆扫描才能按真实命令名查表。
-		// 含动态展开的名字保持单个 "<dynamic>" 占位。
+		// 含动态展开的名字保持单个 "<dynamic>" 占位，并以 DynamicName 标记
+		// 命令名动态展开（tools#342，与参数动态区分）。
 		names := []string{""}
+		nameDyn := false
 		if len(call.Args) > 0 {
 			cands, ok := wordLiteralCandidates(call.Args[0])
 			if !ok {
 				dynamic = true
 				names = []string{"<dynamic>"}
+				nameDyn = wordHasDynamicCommandName(call.Args[0])
 			} else {
 				names = dedupeNonEmpty(cands)
 			}
 		}
+		if len(names)*len(argSets) > maxBraceCandidates {
+			// 命令名与实参候选组合超上限：退化到单组动态占位（保守，不爆炸）。
+			dynamic = true
+			argSets = [][]string{{"<dynamic>"}}
+		}
 		for _, name := range names {
-			out = append(out, Invocation{Name: name, Args: argv, Dynamic: dynamic})
+			for _, argv := range argSets {
+				argvCopy := append([]string(nil), argv...)
+				out = append(out, Invocation{Name: name, Args: argvCopy, Dynamic: dynamic, DynamicName: nameDyn})
+			}
 		}
 		return true // 继续下探：参数词里可有命令替换 $(cmd)（内层调用是独立 CallExpr）
 	})
@@ -441,6 +491,11 @@ func Analyze(cmdStr string, t *Table) Decision {
 	} else if ok, why := t.scriptDeliveryVerdict(f); ok {
 		// 第四路吃非 -c/非管道通道送脚本给 shell（tools#332）：here-string /
 		// heredoc 体 / 进程替换 / eval 动态操作数——脚本通道只在 AST 结构里。
+		d.Destructive = true
+		d.DestructiveReason = why
+	} else if ok, why := t.functionCallVerdict(f); ok {
+		// 第五路吃 shell 函数定义+调用（tools#346）：函数体与调用点实参分属
+		// 两条调用，需在 AST 上把调用点实参代入函数体再判。
 		d.Destructive = true
 		d.DestructiveReason = why
 	}
@@ -908,6 +963,39 @@ func literalWord(w *mvdan.Word) (string, bool) {
 		return "<dynamic>", true
 	}
 	return cands[0], false
+}
+
+// wordHasDynamicCommandName 命令名位置是否含「运行期才确定」的动态展开
+// （tools#342）：命令替换 $()/反引号、参数展开 ${x:-rm}/数组 ${a[@]}、
+// 算术/进程替换等。与 wordHasDynamicPart / literalWord 的 dyn 不同——后者
+// 把序号花括号 {1..2} 这类**静态但未展开**的词也折成 "<dynamic>"；静态
+// 花括号序列的命令名不是动态目标（{1..2} 展开 1/2 与 rm 无关），不得据此
+// 升档。只对真正的动态展开返回 true。
+func wordHasDynamicCommandName(w *mvdan.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *mvdan.Lit, *mvdan.SglQuoted:
+			// 字面/引号字面（含 $'…'）不含动态展开
+		case *mvdan.DblQuoted:
+			for _, ip := range p.Parts {
+				switch ip.(type) {
+				case *mvdan.Lit, *mvdan.SglQuoted:
+				default:
+					return true
+				}
+			}
+		case *mvdan.BraceExp:
+			// 静态花括号展开节点（SplitBraces 的克隆面）不在此判；若含动态
+			// 子项则由其内部展开在调用点体现。保持 false 以免把 {1..2} 类
+			// 未展开静态候选误升为动态目标。
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // maxBraceCandidates 花括号展开候选上限：超出按不可静态展开保守处理。

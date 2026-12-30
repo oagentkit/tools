@@ -15,6 +15,8 @@
 package cmdpolicy
 
 import (
+	"strings"
+
 	"github.com/oagentkit/tools/bashguard"
 	"github.com/oekit/pkg/errors"
 )
@@ -40,11 +42,11 @@ type commandFacts struct {
 
 // commandFactsOf 提取命令事实。未进判定（超长 / 解析失败）⇒ ErrUnjudgeable。
 //
-// 空 Table 只为取事实（AllCalls / Redirs）：bashguard 的只读/不可逆分类
-// 是另一套语义（风险分级），本包不用——本包的裁决词表是 allow/prompt/forbidden，
-// 由前缀规则给，事实面只负责把「规则看不见的语义」摆到裁决面前。
+// 事实面 = bashguard 全调用/全重定向 + 规则看不见的载荷面（tools#345
+// #347）：解释器自派发载荷置动态/不可核对下限；git -c / config alias 等
+// 参数携带的 shell 命令文本按内层调用入列（forbidden 前缀规则据此命中）。
 func commandFactsOf(cmdline string) (commandFacts, error) {
-	d := bashguard.Analyze(cmdline, &bashguard.Table{})
+	d := bashguard.Analyze(cmdline, nil)
 	if d.Unevaluated {
 		switch {
 		case d.OverLength:
@@ -56,6 +58,15 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 		}
 	}
 	f := commandFacts{}
+	appendCall := func(name string, args []string) {
+		if name == "" {
+			return
+		}
+		argv := make([]string, 0, len(args)+1)
+		argv = append(argv, name)
+		argv = append(argv, args...)
+		f.calls = append(f.calls, argv)
+	}
 	for _, inv := range d.AllCalls {
 		if inv.Dynamic {
 			f.dynamic = true
@@ -64,10 +75,34 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 			// 只有赋值没有命令（FOO=bar）：不构成调用，不进判定面。
 			continue
 		}
-		argv := make([]string, 0, len(inv.Args)+1)
-		argv = append(argv, inv.Name)
-		argv = append(argv, inv.Args...)
-		f.calls = append(f.calls, argv)
+		appendCall(inv.Name, inv.Args)
+		// 解释器自派发（tools#345）：-c/-e 内联代码或 stdin 脚本文本不可
+		// 静态核对，按事实面下限抬到 prompt（不得静默 allow）。
+		if bashguard.InterpreterCommand(inv.Name) && d.Destructive {
+			f.dynamic = true
+		}
+		// git 参数携带 shell 命令（tools#347）：-c alias.*=!… / core.editor
+		// 与 config alias.* 定义体解析成内层调用入列（forbidden 前缀规则
+		// 可见）；前导 GIT_EDITOR/EDITOR 等赋值面不可从 argv 定位，按
+		// 不可核对信号置动态。
+		if isGitCall(inv.Name) {
+			payloads := bashguard.GitCommandPayloads(inv.Name, inv.Args)
+			for _, payload := range payloads {
+				inner := bashguard.Analyze(payload, nil)
+				for _, iinv := range inner.AllCalls {
+					if iinv.Dynamic {
+						f.dynamic = true
+					}
+					appendCall(iinv.Name, iinv.Args)
+				}
+				if inner.Unevaluated {
+					f.dynamic = true
+				}
+			}
+			if len(payloads) == 0 && d.Destructive && hasGitEditorEnv(cmdline) {
+				f.dynamic = true
+			}
+		}
 	}
 	for _, r := range d.Redirs {
 		if !r.Read {
@@ -78,4 +113,28 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 		}
 	}
 	return f, nil
+}
+
+func isGitCall(name string) bool {
+	for len(name) > 0 && name[len(name)-1] == '/' {
+		name = name[:len(name)-1]
+	}
+	i := 0
+	for j := len(name) - 1; j >= 0; j-- {
+		if name[j] == '/' {
+			i = j + 1
+			break
+		}
+	}
+	base := name[i:]
+	return base == "git" || base == "GIT"
+}
+
+func hasGitEditorEnv(cmdline string) bool {
+	for _, key := range []string{"GIT_EDITOR=", "EDITOR=", "VISUAL=", "GIT_SEQUENCE_EDITOR="} {
+		if strings.Contains(cmdline, key) {
+			return true
+		}
+	}
+	return false
 }

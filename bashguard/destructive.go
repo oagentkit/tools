@@ -95,6 +95,11 @@ func (t *Table) destructiveScan(invs []Invocation, redirs []RedirInfo) (bool, st
 		if inv.Name == "" {
 			continue
 		}
+		// 命令名含动态展开（$(…)/反引号/参数展开/数组，tools#342）：命令目标
+		// 不可静态判定，与 #332「脚本源不可静态见证」同口径保守判不可逆。
+		if inv.DynamicName {
+			return true, "命令名含动态展开（$()/反引号/参数展开），命令目标不可静态判定，按不可逆档确认"
+		}
 		if ok, why := t.destructiveVerdict(inv.Name, inv.Args); ok {
 			return true, why
 		}
@@ -335,6 +340,11 @@ func (t *Table) execPayloadScan(name string, argv []string, rule Policy) (bool, 
 		}
 		if ok, why := t.kernelScan(seg); ok {
 			return true, fmt.Sprintf("%s 的 %s 段内内核不可逆：%s", name, a, why)
+		}
+		// 段内裸 shell 载荷（find -exec bash {} / sh {}）：脚本源来自文件/位置
+		// 操作数不可静态见证（tools#343），与裸 bash /tmp/p.sh 同口径升档。
+		if ok, why := t.deliveryShellTokensVerdict(seg); ok {
+			return true, fmt.Sprintf("%s 的 %s 段内 %s", name, a, why)
 		}
 	}
 	return false, ""
@@ -931,56 +941,9 @@ func (t *Table) scriptDeliveryVerdict(f *mvdan.File) (bool, string) {
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
-		name, dyn := literalWord(call.Args[0])
-		if dyn {
-			return true
-		}
-		if hit, why := t.evalDynamicOperandVerdict(name, call); hit {
+		if hit, why := t.stmtDeliveryVerdict(stmt, call); hit {
 			reason = why
 			return false
-		}
-		flags, isShell := t.shellDashCFlags(name)
-		if !isShell {
-			return true
-		}
-		argv := make([]string, 0, len(call.Args)-1)
-		for _, w := range call.Args[1:] {
-			s, _ := literalWord(w)
-			argv = append(argv, s)
-		}
-		if _, _, hasC := innerFlagValue(argv, flags); hasC {
-			// -c 旗值自有 tools#134 路径；但动态旗值（bash -c "$(curl …)"）同样
-			// 不可静态见证，按脚本源不可见证保守判不可逆。
-			if why := dynamicDashCPayload(name, call); why != "" {
-				reason = why
-				return false
-			}
-			return true
-		}
-		for _, w := range call.Args[1:] {
-			if wordHasDynamicSource(w) {
-				reason = fmt.Sprintf("%s 的参数含进程替换/命令替换（脚本源不可静态见证，不可逆）", name)
-				return false
-			}
-		}
-		for _, r := range stmt.Redirs {
-			switch r.Op {
-			case mvdan.WordHdoc:
-				if hit, why := t.scriptBodyVerdict(name, "<<<", r.Word); hit {
-					reason = why
-					return false
-				}
-			case mvdan.Hdoc, mvdan.DashHdoc:
-				if hit, why := t.scriptBodyVerdict(name, "<<", r.Hdoc); hit {
-					reason = why
-					return false
-				}
-			case mvdan.RdrIn:
-				if r.Word != nil && wordHasDynamicSource(r.Word) {
-					reason = fmt.Sprintf("%s 的 stdin 重定向含进程替换/命令替换（脚本源不可静态见证，不可逆）", name)
-					return false
-				}
-			}
 		}
 		return true
 	})
@@ -1026,34 +989,6 @@ func (t *Table) evalDynamicOperandVerdict(name string, call *mvdan.CallExpr) (bo
 		}
 	}
 	return false, ""
-}
-
-// dynamicDashCPayload shell -c 旗值是动态词（$(…) / 变量展开）时脚本源不可静态见证。
-func dynamicDashCPayload(name string, call *mvdan.CallExpr) string {
-	words := call.Args[1:]
-	for i, w := range words {
-		tok, dyn := literalWord(w)
-		if dyn {
-			continue
-		}
-		isC := tok == "-c" || tok == "--command" || strings.HasPrefix(tok, "--command=")
-		if !isC && len(tok) > 2 && tok[0] == '-' && tok[1] != '-' && strings.ContainsRune(tok[1:], 'c') {
-			isC = true
-		}
-		if !isC {
-			continue
-		}
-		if strings.HasPrefix(tok, "--command=") {
-			if wordHasDynamicPart(w) {
-				return fmt.Sprintf("%s 的 -c 旗值含动态展开（脚本源不可静态见证，不可逆）", name)
-			}
-			continue
-		}
-		if i+1 < len(words) && wordHasDynamicPart(words[i+1]) {
-			return fmt.Sprintf("%s 的 -c 旗值含动态展开（脚本源不可静态见证，不可逆）", name)
-		}
-	}
-	return ""
 }
 
 // wordHasDynamicSource 词内是否有进程替换 <(...) / 命令替换 $(…)（含双引号内）。

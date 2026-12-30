@@ -330,64 +330,88 @@ func defaultDestructive() map[string]Policy {
 		// 前置旗后才能定位子命令——白名单为空时 `-C dir` 直接判「flag 不在
 		// 本层安全表」退进兜底循环，兜底把 --force 丢在子命令之前，`git -C dir
 		// push --force` 曾据此漏判。
-		"git": {SafeFlags: map[string]FlagKind{
-			"-C":                   FlagString,
-			"-c":                   FlagString,
-			"--git-dir":            FlagString,
-			"--work-tree":          FlagString,
-			"--no-pager":           FlagBool,
-			"--no-optional-locks":  FlagBool,
-			"--no-replace-objects": FlagBool,
-			"--literal-pathspecs":  FlagBool,
-		}, Subcommands: map[string]Policy{
-			"reset": {DestructiveFlags: []string{"--hard"}},
-			"clean": {DestructiveFlags: []string{"-f", "--force"}},
-			// push（tools#174）：强推语法面不止 --force 旗——`+refspec`（plus
-			// 前缀）与 --force 同效（DestructiveArgs 前缀匹配覆盖
-			// "+refs/heads/main:…" 整段）；--delete 与 `:refspec`（空 src
-			// refspec）是远端引用删除形态，同一确认门。
-			// --mirror（tools#273）：把全部 refs 镜像到远端（远端多出的引用被删、
-			// 位置被强移），比 --force 更宽的远端覆写，与强推同档。
-			// -d 是 --delete 的文档化短名（tools#313）：长名已登记、短名漏登记时
-			// 同一个 flag 的两种写法分落两档（与 #272 长旗缩写同型）。
-			// --prune（tools#319）：删除本地没有对应引用的全部远端分支，与
-			// --delete / --mirror 同效远端删除。
-			"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "-d", "--mirror", "--prune"},
-				DestructiveArgs: []string{"+", ":"}},
-			// 工作区未提交修改的丢弃（tools#277）：checkout -- <path> / checkout . /
-			// checkout -f 与 restore 的默认工作区档同属「未提交修改不在 reflog、
-			// 无任何找回面」——与 clean -f / reset --hard 同档。restore 的
-			// --staged 单独出现只动 index（可逆），由钩子区分。
-			"checkout": {DestructiveCheck: gitCheckoutDestructiveCheck},
-			"restore":  {DestructiveCheck: gitRestoreDestructiveCheck},
-			// switch 是 checkout 的现代等价命令（tools#312）：-f/--force/
-			// --discard-changes 与 checkout -f 同效丢弃工作区未提交修改（#277
-			// 只登记了 checkout/restore，兄弟路径漏迁移）。
-			// -C/--force-create（tools#318）：分支已存在时重置到 start（旧 tip
-			// 失去引用只剩 reflog）——与 branch -f / checkout -B 同族。
-			"switch": {DestructiveFlags: []string{"-f", "--force", "--discard-changes", "-C", "--force-create"}},
-			// worktree remove --force 强删脏工作树（tools#314）：--force 即丢弃该
-			// 工作树里的未提交修改/未跟踪文件（无 --force 时 git 自己拒绝），与
-			// checkout -f / clean -f 同类无找回面强删。
-			"worktree": {Subcommands: map[string]Policy{
-				"remove": {DestructiveFlags: []string{"-f", "--force"}},
+		// git 以参数携带命令的入口（tools#347）：-c alias.*=!CMD / core.editor=CMD
+		// 与 config alias.* '!CMD' 定义体按 shell 文本再判。
+		"git": {DestructiveCheck: gitPayloadDestructiveCheck,
+			SafeFlags: map[string]FlagKind{
+				"-C":                   FlagString,
+				"-c":                   FlagString,
+				"--git-dir":            FlagString,
+				"--work-tree":          FlagString,
+				"--no-pager":           FlagBool,
+				"--no-optional-locks":  FlagBool,
+				"--no-replace-objects": FlagBool,
+				"--literal-pathspecs":  FlagBool,
+			}, Subcommands: map[string]Policy{
+				"reset": {DestructiveFlags: []string{"--hard"}},
+				"clean": {DestructiveFlags: []string{"-f", "--force"}},
+				// push（tools#174）：强推语法面不止 --force 旗——`+refspec`（plus
+				// 前缀）与 --force 同效（DestructiveArgs 前缀匹配覆盖
+				// "+refs/heads/main:…" 整段）；--delete 与 `:refspec`（空 src
+				// refspec）是远端引用删除形态，同一确认门。
+				// --mirror（tools#273）：把全部 refs 镜像到远端（远端多出的引用被删、
+				// 位置被强移），比 --force 更宽的远端覆写，与强推同档。
+				// -d 是 --delete 的文档化短名（tools#313）：长名已登记、短名漏登记时
+				// 同一个 flag 的两种写法分落两档（与 #272 长旗缩写同型）。
+				// --prune（tools#319）：删除本地没有对应引用的全部远端分支，与
+				// --delete / --mirror 同效远端删除。
+				"push": {DestructiveFlags: []string{"-f", "--force", "--force-with-lease", "--delete", "-d", "--mirror", "--prune"},
+					DestructiveArgs: []string{"+", ":"}},
+				// 工作区未提交修改的丢弃（tools#277）：checkout -- <path> / checkout . /
+				// checkout -f 与 restore 的默认工作区档同属「未提交修改不在 reflog、
+				// 无任何找回面」——与 clean -f / reset --hard 同档。restore 的
+				// --staged 单独出现只动 index（可逆），由钩子区分。
+				"checkout": {DestructiveCheck: gitCheckoutDestructiveCheck},
+				"restore":  {DestructiveCheck: gitRestoreDestructiveCheck},
+				// switch 是 checkout 的现代等价命令（tools#312）：-f/--force/
+				// --discard-changes 与 checkout -f 同效丢弃工作区未提交修改（#277
+				// 只登记了 checkout/restore，兄弟路径漏迁移）。
+				// -C/--force-create（tools#318）：分支已存在时重置到 start（旧 tip
+				// 失去引用只剩 reflog）——与 branch -f / checkout -B 同族。
+				"switch": {DestructiveFlags: []string{"-f", "--force", "--discard-changes", "-C", "--force-create"}},
+				// worktree remove --force 强删脏工作树（tools#314）：--force 即丢弃该
+				// 工作树里的未提交修改/未跟踪文件（无 --force 时 git 自己拒绝），与
+				// checkout -f / clean -f 同类无找回面强删。
+				"worktree": {Subcommands: map[string]Policy{
+					"remove": {DestructiveFlags: []string{"-f", "--force"}},
+				}},
+				"filter-branch": {Destructive: true},
+				// 引用删除类（tools#174）：branch -d/-D 删分支（-D 强删未合并分支，
+				// 本地删除不可逆——reflog 捞回有有效期且不在所有场景可用）、
+				// tag -d/--delete 删标签、remote remove/rm/delete 删远端登记
+				//（rm 是 git-remote 文档化的 remove 别名）。
+				// stash drop/clear（tools#317）：删 stash 引用（reflog 条目随删），
+				// stash 里那份未提交修改没有别的找回入口。
+				"stash": {Subcommands: map[string]Policy{
+					"drop":  {Destructive: true},
+					"clear": {Destructive: true},
+				}},
+				// branch -f/--force/-M（tools#318）：强制重置/覆盖已有分支引用（旧
+				// tip 失去引用只剩 reflog）——与 -d/-D 同一「本地引用删除」族。
+				"branch": {DestructiveFlags: []string{"-d", "-D", "--delete", "-f", "--force", "-M"}},
+				"tag":    {DestructiveFlags: []string{"-d", "--delete"}},
+				"remote": {DestructiveArgs: []string{"remove", "rm", "delete"}},
 			}},
-			"filter-branch": {Destructive: true},
-			// 引用删除类（tools#174）：branch -d/-D 删分支（-D 强删未合并分支，
-			// 本地删除不可逆——reflog 捞回有有效期且不在所有场景可用）、
-			// tag -d/--delete 删标签、remote remove/rm/delete 删远端登记
-			//（rm 是 git-remote 文档化的 remove 别名）。
-			// stash drop/clear（tools#317）：删 stash 引用（reflog 条目随删），
-			// stash 里那份未提交修改没有别的找回入口。
-			"stash": {Subcommands: map[string]Policy{
-				"drop":  {Destructive: true},
-				"clear": {Destructive: true},
-			}},
-			// branch -f/--force/-M（tools#318）：强制重置/覆盖已有分支引用（旧
-			// tip 失去引用只剩 reflog）——与 -d/-D 同一「本地引用删除」族。
-			"branch": {DestructiveFlags: []string{"-d", "-D", "--delete", "-f", "--force", "-M"}},
-			"tag":    {DestructiveFlags: []string{"-d", "--delete"}},
-			"remote": {DestructiveArgs: []string{"remove", "rm", "delete"}},
-		}},
+		// 解释器自派发载荷（tools#345，对齐 guardx#370/#372）：-c/-e/-r/-p 等
+		// 内联代码是代码文本不是 shell 文本，不可静态核对 → 保守判不可逆。
+		"python*": {DestructiveCheck: interpreterDestructiveCheck},
+		"perl":    {DestructiveCheck: interpreterDestructiveCheck},
+		"ruby":    {DestructiveCheck: interpreterDestructiveCheck},
+		"php":     {DestructiveCheck: interpreterDestructiveCheck},
+		"node":    {DestructiveCheck: interpreterDestructiveCheck},
+		"nodejs":  {DestructiveCheck: interpreterDestructiveCheck},
+		"lua*":    {DestructiveCheck: interpreterDestructiveCheck},
+		// awk 程序文本含 system()/管线 | 可执行 shell 命令（同 guardx#372 口径）
+		"awk":  {DestructiveCheck: interpreterDestructiveCheck},
+		"gawk": {DestructiveCheck: interpreterDestructiveCheck},
+		"mawk": {DestructiveCheck: interpreterDestructiveCheck},
+		"nawk": {DestructiveCheck: interpreterDestructiveCheck},
+		// 值旗整体即命令串的工具（tools#345 补充；与 su -c / script cmds 同类）：
+		// script -c/-qec、lldb -o 'platform shell …'、capsh -- -c …
+		"script": {DestructiveCheck: scriptDestructiveCheck},
+		"lldb":   {DestructiveCheck: lldbDestructiveCheck},
+		"capsh":  {DestructiveCheck: capshDestructiveCheck},
+		// GNU sed s///e / e 命令经 shell 执行（tools#345 补充）
+		"sed": {DestructiveCheck: sedDestructiveCheck},
 	}
 }
