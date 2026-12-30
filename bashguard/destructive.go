@@ -928,6 +928,13 @@ func (t *Table) scriptDeliveryVerdict(f *mvdan.File) (bool, string) {
 	if f == nil {
 		return false, ""
 	}
+	rhs := map[*mvdan.Stmt]bool{}
+	mvdan.Walk(f, func(n mvdan.Node) bool {
+		if bc, ok := n.(*mvdan.BinaryCmd); ok && (bc.Op == mvdan.Pipe || bc.Op == mvdan.PipeAll) && bc.Y != nil {
+			rhs[bc.Y] = true
+		}
+		return true
+	})
 	var reason string
 	mvdan.Walk(f, func(n mvdan.Node) bool {
 		if reason != "" {
@@ -941,7 +948,7 @@ func (t *Table) scriptDeliveryVerdict(f *mvdan.File) (bool, string) {
 		if !ok || len(call.Args) == 0 {
 			return true
 		}
-		if hit, why := t.stmtDeliveryVerdict(stmt, call); hit {
+		if hit, why := t.stmtDeliveryVerdict(stmt, call, rhs[stmt]); hit {
 			reason = why
 			return false
 		}

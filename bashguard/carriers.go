@@ -59,6 +59,18 @@ func envCarrierKind(kernel, key string) (string, bool) {
 	return "", false
 }
 
+// envCarrierKindAny 不带内核上下文的赋值（export/declare 声明子句与独立赋值
+// 语句，tools#370）按键名归属任一内核载体：后续命令才消费该环境变量，这里
+// 按最宽口径收进扫描面（多报的代价只是多一次确认）。
+func envCarrierKindAny(key string) (string, bool) {
+	for _, kernel := range []string{"git", "less", "man", "sh"} {
+		if kind, ok := envCarrierKind(kernel, key); ok {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
 // carrierShellPayload 从载体值取真正交给 shell 的命令文本：LESSOPEN 的管道
 // 形式去掉前导 |；GIT_CONFIG_PARAMETERS 去掉 key= 前缀；其余值原样。
 func carrierShellPayload(key, val string) string {
@@ -160,9 +172,33 @@ func (t *Table) carrierScan(f *mvdan.File) (payloads []string, hit bool, reason 
 			setReason(why)
 		}
 	}
+	addRawPayload := func(text string) {
+		if text != "" {
+			payloads = append(payloads, text)
+		}
+	}
 	mvdan.Walk(f, func(n mvdan.Node) bool {
+		// tools#370：export/declare/typeset/readonly 声明子句里的赋值（mvdan 里是
+		// DeclClause 而非 CallExpr 的前置赋值）与独立赋值语句（call.Args 为空的
+		// Assigns）不在此前的赋值扫描面，导出后下一条命令仍会读它。
+		if decl, ok := n.(*mvdan.DeclClause); ok {
+			for _, a := range decl.Args {
+				scanCarrierAssign(a, "导出赋值", "shell", envCarrierKindAny, &payloads, addPayload, setReason)
+			}
+			for _, a := range decl.Assigns {
+				scanCarrierAssign(a, "前置赋值", "shell", envCarrierKindAny, &payloads, addPayload, setReason)
+			}
+			return true
+		}
 		call, ok := n.(*mvdan.CallExpr)
-		if !ok || len(call.Args) == 0 {
+		if !ok {
+			return true
+		}
+		if len(call.Args) == 0 {
+			// 独立赋值语句（export PAGER; PAGER=...; man ls 的第二句）。
+			for _, a := range call.Assigns {
+				scanCarrierAssign(a, "赋值语句", "shell", envCarrierKindAny, &payloads, addPayload, setReason)
+			}
 			return true
 		}
 		name, dyn := literalWord(call.Args[0])
@@ -178,42 +214,8 @@ func (t *Table) carrierScan(f *mvdan.File) (payloads []string, hit bool, reason 
 		kernel := t.carrierKernelName(name, args)
 		// 前置环境赋值载体
 		for _, a := range call.Assigns {
-			if a.Naked || a.Value == nil || a.Name == nil {
-				continue
-			}
-			key := a.Name.Value
-			val, dynVal := literalWord(a.Value)
-			kind, isCarrier := envCarrierKind(kernel, key)
-			if dynVal {
-				if isCarrier {
-					setReason(fmt.Sprintf("前置赋值 %s 含动态展开（脚本源不可静态见证，不可逆）", key))
-				}
-				continue
-			}
-			if val == "" {
-				continue
-			}
-			if isCarrier {
-				if kind == "lessopen" && !strings.HasPrefix(val, "|") {
-					continue
-				}
-				// 配置计数/键名只是元数据，载荷在 VALUE 项上（只读判定已由
-				// assignmentCarrierReadOnlyReason 按载体键拒）。
-				if key == "GIT_CONFIG_COUNT" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") {
-					continue
-				}
-				if kind == "scriptfile" {
-					setReason(fmt.Sprintf("前置赋值 %s 是 %s 的脚本源（脚本内容不可静态见证，不可逆）", key, kernel))
-					continue
-				}
-				addPayload(fmt.Sprintf("前置赋值 %s 的命令", key), carrierShellPayload(key, val))
-				continue
-			}
-			// 通用兜底：任意键的字面值整体按 shell 文本判出不可逆动作
-			if d := analyzePayload(val, nil); d.Destructive {
-				payloads = append(payloads, val)
-				setReason(fmt.Sprintf("前置赋值 %s 的值按 shell 文本判出不可逆动作：%s", key, d.DestructiveReason))
-			}
+			kindOf := func(key string) (string, bool) { return envCarrierKind(kernel, key) }
+			scanCarrierAssign(a, "前置赋值", kernel, kindOf, &payloads, addPayload, setReason)
 		}
 		switch base {
 		case "git":
@@ -243,7 +245,50 @@ func (t *Table) carrierScan(f *mvdan.File) (payloads []string, hit bool, reason 
 		return true
 	})
 	t.pipeCommandStreamScan(f, addPayload, setReason)
+	t.startupFileWriteScan(f, addRawPayload, setReason)
 	return payloads, reason != "", reason
+}
+
+// scanCarrierAssign 单个赋值的载体扫描（前置赋值与声明/独立赋值共用一套判定，
+// tools#350 #370）：命中载体键按 shell 命令载荷处理；任意键的字面值整体按
+// shell 文本判出不可逆动作同样升档。
+func scanCarrierAssign(a *mvdan.Assign, label, kernel string, kindOf func(string) (string, bool), payloads *[]string, addPayload func(label, text string), setReason func(string)) {
+	if a == nil || a.Naked || a.Value == nil || a.Name == nil {
+		return
+	}
+	key := a.Name.Value
+	val, dynVal := literalWord(a.Value)
+	kind, isCarrier := kindOf(key)
+	if dynVal {
+		if isCarrier {
+			setReason(fmt.Sprintf("%s %s 含动态展开（脚本源不可静态见证，不可逆）", label, key))
+		}
+		return
+	}
+	if val == "" {
+		return
+	}
+	if isCarrier {
+		if kind == "lessopen" && !strings.HasPrefix(val, "|") {
+			return
+		}
+		// 配置计数/键名只是元数据，载荷在 VALUE 项上（只读判定已由
+		// assignmentCarrierReadOnlyReason 按载体键拒）。
+		if key == "GIT_CONFIG_COUNT" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") {
+			return
+		}
+		if kind == "scriptfile" {
+			setReason(fmt.Sprintf("%s %s 是 %s 的脚本源（脚本内容不可静态见证，不可逆）", label, key, kernel))
+			return
+		}
+		addPayload(fmt.Sprintf("%s %s 的命令", label, key), carrierShellPayload(key, val))
+		return
+	}
+	// 通用兜底：任意键的字面值整体按 shell 文本判出不可逆动作
+	if d := analyzePayload(val, nil); d.Destructive {
+		*payloads = append(*payloads, val)
+		setReason(fmt.Sprintf("%s %s 的值按 shell 文本判出不可逆动作：%s", label, key, d.DestructiveReason))
+	}
 }
 
 // flagValuePair 单个旗标及其值（保留旗标拼写用于归因）。
@@ -339,6 +384,24 @@ func (t *Table) pipeCommandStreamScan(f *mvdan.File, addPayload func(label, text
 			}
 			for _, r := range makefileRecipePayloads(text) {
 				addPayload("make 的 stdin 配方", r)
+			}
+		default:
+			// tools#371：解释器族 / awk -f - / sed -f - / at / batch / crontab -
+			// 处在管道右段时 stdin 即脚本源。左段字面可静态求得就取文本按消费者
+			// 语种再判；不可静态求得即按脚本源不可见证保守判不可逆。
+			effBase, effArgs := t.effectiveInvocation(base, args)
+			kind := t.pipeStdinScriptKind(effBase, effArgs)
+			if kind == "" {
+				return true
+			}
+			text, ok := staticPipelineOutput(bc.X)
+			if !ok {
+				setReason(fmt.Sprintf("%s 从 stdin 读入脚本文本（脚本源不可静态见证，不可逆）", effBase))
+				return true
+			}
+			if why := t.pipeStdinConsumerVerdict(kind, effBase, text); why != "" {
+				setReason(why)
+				addPayload(effBase+" 的 stdin 脚本", text)
 			}
 		}
 		return true

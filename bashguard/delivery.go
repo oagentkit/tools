@@ -209,7 +209,7 @@ func dynamicDashCPayloadWords(name string, words []deliveryWord) string {
 
 // stmtDeliveryVerdict 单条语句的脚本送达/延迟派发判定（tools#332/#341/
 // #343/#345/#347/#349）：scriptDeliveryVerdict 在 AST 上逐语句调用。
-func (t *Table) stmtDeliveryVerdict(stmt *mvdan.Stmt, call *mvdan.CallExpr) (bool, string) {
+func (t *Table) stmtDeliveryVerdict(stmt *mvdan.Stmt, call *mvdan.CallExpr, pipeRHS bool) (bool, string) {
 	if len(call.Args) == 0 {
 		return false, ""
 	}
@@ -227,7 +227,7 @@ func (t *Table) stmtDeliveryVerdict(stmt *mvdan.Stmt, call *mvdan.CallExpr) (boo
 	if hit, why := t.delayedDispatchVerdict(name, call); hit {
 		return true, why
 	}
-	if hit, why := t.stdinScriptConsumerVerdict(name, call, stmt); hit {
+	if hit, why := t.stdinScriptConsumerVerdict(name, call, stmt, pipeRHS); hit {
 		return true, why
 	}
 	words := makeDeliveryWords(call.Args)
@@ -442,7 +442,16 @@ func staticStmtOutput(st *mvdan.Stmt) (string, bool) {
 		return "", false
 	}
 	call, ok := st.Cmd.(*mvdan.CallExpr)
-	if !ok || len(call.Args) == 0 {
+	if !ok {
+		return "", false
+	}
+	return staticCallOutput(call)
+}
+
+// staticCallOutput 单个字面 echo/printf 调用的静态输出文本（不含重定向检查：
+// 启动文件写重定向场景要忽略写目标本身，tools#369 复用）。
+func staticCallOutput(call *mvdan.CallExpr) (string, bool) {
+	if call == nil || len(call.Args) == 0 {
 		return "", false
 	}
 	name, dyn := literalWord(call.Args[0])
@@ -525,12 +534,20 @@ func decodePrintfEscapes(s string) string {
 }
 
 // stdinScriptConsumerVerdict 解释器 / stdin 收脚本的调度入口（tools#343
-// 补充、#345 stdin 脚本体）：脚本文本不可静态核对。
-func (t *Table) stdinScriptConsumerVerdict(name string, call *mvdan.CallExpr, stmt *mvdan.Stmt) (bool, string) {
+// 补充、#345 stdin 脚本体、#371 词表补齐）：脚本文本不可静态核对。
+func (t *Table) stdinScriptConsumerVerdict(name string, call *mvdan.CallExpr, stmt *mvdan.Stmt, pipeRHS bool) (bool, string) {
 	base := strings.ToLower(path.Base(name))
 	fam := interpreterFamily(base)
-	if fam == "awk" {
-		return false, ""
+	if fam == "awk" || fam == "sed" {
+		// tools#371：awk -f -/--file=/dev/stdin 与 sed -f - 等从 stdin 读脚本的
+		// 形态不再整族排除。管道右段由 pipeCommandStreamScan 判（静态可求则按
+		// 内容再判，不可求按不可逆），此处只处理重定向/裸 stdin 来源。
+		readsStdin := (fam == "awk" && awkReadsProgramFromStdin(literalArgs(call.Args[1:]))) ||
+			(fam == "sed" && sedReadsScriptFromStdin(literalArgs(call.Args[1:])))
+		if !readsStdin || pipeRHS {
+			return false, ""
+		}
+		return t.stdinProgramConsumerVerdict(name, stmt, fam)
 	}
 	if fam != "" {
 		args := makeDeliveryWords(call.Args[1:])
@@ -620,6 +637,17 @@ func interpreterFamily(name string) string {
 		return "lua"
 	case name == "awk" || name == "gawk" || name == "mawk" || name == "nawk":
 		return "awk"
+	case name == "sed" || name == "gsed":
+		return "sed"
+	case name == "tclsh" || name == "tcl" || name == "wish" ||
+		strings.HasPrefix(name, "tclsh") || strings.HasPrefix(name, "wish"):
+		return "tcl"
+	case name == "gdb":
+		return "gdb"
+	case name == "lldb":
+		return "lldb"
+	case name == "dc":
+		return "dc"
 	}
 	return ""
 }

@@ -256,17 +256,30 @@ func gitConfigKeyPayload(key, val string) string {
 		if strings.HasPrefix(val, "!") {
 			return strings.TrimSpace(strings.TrimPrefix(val, "!"))
 		}
+	// tools#370：guardx 侧已登记的 credential.<url>.helper 通配同步收编（值以 !
+	// 前缀才是 shell 命令）。
+	case configKeyFamily(key, "credential.", ".helper"):
+		if strings.HasPrefix(val, "!") {
+			return strings.TrimSpace(strings.TrimPrefix(val, "!"))
+		}
 	// tools#364：值经 shell 执行的驱动/过滤键族。diff.<driver>.textconv 由 git
 	// 经 shell 执行（textconv 过滤器），diff.<driver>.command 是外部 diff 驱动；
 	// filter.<driver>.clean/smudge/process 在 checkout/add 时执行；difftool /
 	// mergetool 的 <tool>.cmd 是自定义工具命令。键/段名大小写已由调用方归一。
+	// tools#370 补齐残余：merge.<driver>.driver（合并驱动）、browser.<tool>.cmd
+	// 与 man.<tool>.cmd（git web--browse / help 的浏览器与手册命令）、
+	// pager.<cmd>（按子命令指定分页器，经 shell 执行）。
 	case configKeyFamily(key, "diff.", ".textconv"),
 		configKeyFamily(key, "diff.", ".command"),
 		configKeyFamily(key, "filter.", ".clean"),
 		configKeyFamily(key, "filter.", ".smudge"),
 		configKeyFamily(key, "filter.", ".process"),
 		configKeyFamily(key, "difftool.", ".cmd"),
-		configKeyFamily(key, "mergetool.", ".cmd"):
+		configKeyFamily(key, "mergetool.", ".cmd"),
+		configKeyFamily(key, "merge.", ".driver"),
+		configKeyFamily(key, "browser.", ".cmd"),
+		configKeyFamily(key, "man.", ".cmd"),
+		configKeyFamily(key, "pager.", ""):
 		return val
 	}
 	return ""
