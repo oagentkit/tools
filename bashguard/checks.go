@@ -151,8 +151,9 @@ func sedScripts(argv []string) []string {
 	return out
 }
 
-// gitPayloadDestructiveCheck git 以参数携带 shell 命令的入口（tools#347）：
-// -c alias.*=!CMD / core.editor=CMD、以及 git config alias.* '!CMD' 定义。
+// gitPayloadDestructiveCheck git 以参数携带 shell 命令的入口（tools#347 #350）：
+// -c alias.*=!CMD / core.editor=CMD / core.sshCommand / diff.external /
+// core.pager 等值、以及 git config alias.* '!CMD' 定义。
 func gitPayloadDestructiveCheck(name string, argv []string) string {
 	for _, payload := range gitCommandPayloads(name, argv) {
 		if why := shellPayloadVerdict("git 参数携带的命令", payload); why != "" {
@@ -227,13 +228,30 @@ func gitCommandPayloads(name string, argv []string) []string {
 	if len(ops) >= 2 {
 		key := strings.ToLower(ops[0])
 		val := ops[1]
-		if strings.HasPrefix(key, "alias.") && strings.HasPrefix(val, "!") {
-			out = append(out, strings.TrimPrefix(val, "!"))
-		} else if key == "core.editor" || key == "sequence.editor" {
-			out = append(out, val)
+		if p := gitConfigKeyPayload(key, val); p != "" {
+			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// gitConfigKeyPayload 配置键 → 经 shell 执行的命令载荷（非命令键返回空串）。
+func gitConfigKeyPayload(key, val string) string {
+	switch {
+	case strings.HasPrefix(key, "alias."):
+		if strings.HasPrefix(val, "!") {
+			return strings.TrimSpace(strings.TrimPrefix(val, "!"))
+		}
+	case key == "core.sshcommand", key == "core.editor", key == "sequence.editor",
+		key == "core.pager", key == "core.askpass", key == "diff.external",
+		key == "core.fsmonitor":
+		return val
+	case key == "credential.helper":
+		if strings.HasPrefix(val, "!") {
+			return strings.TrimSpace(strings.TrimPrefix(val, "!"))
+		}
+	}
+	return ""
 }
 
 // gitConfigPayload 单条 git 配置赋值 key=value 的命令载荷提取。
@@ -244,13 +262,5 @@ func gitConfigPayload(assign string) string {
 	}
 	key := strings.ToLower(assign[:eq])
 	val := assign[eq+1:]
-	switch {
-	case strings.HasPrefix(key, "alias."):
-		if strings.HasPrefix(val, "!") {
-			return strings.TrimSpace(strings.TrimPrefix(val, "!"))
-		}
-	case key == "core.editor" || key == "sequence.editor":
-		return val
-	}
-	return ""
+	return gitConfigKeyPayload(key, val)
 }

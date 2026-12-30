@@ -288,6 +288,12 @@ type Decision struct {
 	//     Unevaluated/OverLength/Unparsed：拒绝判定路径上拿到空集是「没判」
 	//     不是「判净」，空集不等于判净。
 	AllCalls []Invocation
+	// ShellPayloads 命令里经 shell 执行的内层命令文本（tools#350 #351）：
+	// 前置环境赋值载体（GIT_SSH_COMMAND / GIT_EXTERNAL_DIFF / LESSOPEN /
+	// LESSCLOSE / PAGER / man -P / vim -c '!' / ed·ex·vim -es 的 stdin 命令流 /
+	// make -f - 配方 / git -c 配置命令等）按 shell 文本提取后的集合；解析失败
+	// 为空。供 cmdpolicy 事实面把内层命令再送前缀规则（forbidden 前缀可见）。
+	ShellPayloads []string
 	// Redirs 全 AST 的重定向事实集（syntax.Walk，tools#79）：语句级、子 shell
 	// (…)、{ …; }、命令替换 $(…) 里的重定向全部可见，与判定路径是否提前返回
 	// 无关。服务集成方的重定向目标判定（目标细分走 Redirs 不走调用面），
@@ -480,6 +486,8 @@ func Analyze(cmdStr string, t *Table) Decision {
 	// 不在列——曾用它扫不可逆，前置触礁语句（未知命令/写重定向/动态展开/
 	// 控制流）可稳定藏住后置的 rm -rf /。第二路吃重定向事实面（tools#175）：
 	// 写设备常经重定向到达（echo x > /dev/sda），与 dd of=/dev/sda 同判。
+	carrierPayloads, carrierHit, carrierWhy := t.carrierScan(f)
+	d.ShellPayloads = carrierPayloads
 	if ok, why := t.destructiveScan(d.AllCalls, d.Redirs); ok {
 		d.Destructive = true
 		d.DestructiveReason = why
@@ -498,6 +506,11 @@ func Analyze(cmdStr string, t *Table) Decision {
 		// 两条调用，需在 AST 上把调用点实参代入函数体再判。
 		d.Destructive = true
 		d.DestructiveReason = why
+	} else if carrierHit {
+		// 第六路吃命令承载环境赋值与 shell 逃逸载体（tools#350 #351）：
+		// 载荷在前导赋值 / -c 配置 / -P / -c / stdin 命令流 / make -f - 里。
+		d.Destructive = true
+		d.DestructiveReason = carrierWhy
 	}
 	return d
 }
@@ -679,6 +692,16 @@ func (t *Table) evalCall(call *mvdan.CallExpr, invocations *[]Invocation) string
 			return fmt.Sprintf("前置赋值 %s=… 含动态展开（命令替换/参数展开先于命令执行）", a.Name.Value)
 		}
 	}
+	// 前置赋值承载 shell 命令（GIT_SSH_COMMAND=… / LESSOPEN='|…' / PAGER=…，
+	// tools#350）：字面值不是数据——内核命令在只读表也不得判只读。
+	if len(call.Args) > 0 {
+		if n, dyn := literalWord(call.Args[0]); !dyn {
+			if reason := t.assignmentCarrierReadOnlyReason(n, argv[1:], call.Assigns); reason != "" {
+				invocationsAdd(invocations, Invocation{Name: n, Args: argv[1:]})
+				return reason
+			}
+		}
+	}
 	// 命令名本身动态 = 无法判定目标
 	name := ""
 	if len(call.Args) > 0 {
@@ -702,6 +725,11 @@ func (t *Table) evalCall(call *mvdan.CallExpr, invocations *[]Invocation) string
 
 // evalInvocation 表驱动判定（递归剥包装）。
 func (t *Table) evalInvocation(name string, argv []string) string {
+	// git -c key=value 的 shell 执行配置键（core.sshCommand / diff.external /
+	// core.editor …，tools#350）：载荷在 argv 里、子命令本身只读也不得判只读。
+	if reason := gitConfigArgReadOnlyReason(name, argv); reason != "" {
+		return reason
+	}
 	pol, ok := t.Commands[name]
 	if !ok {
 		return fmt.Sprintf("命令 %q 不在只读策略表", name)
