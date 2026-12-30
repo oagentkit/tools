@@ -13,7 +13,7 @@ require (
 	github.com/oagentkit/toolname v0.2.2
 	github.com/oekit/concurrency v0.55.7
 	github.com/oekit/logx v0.20.1
-	github.com/oekit/pkg v0.94.2
+	github.com/oekit/pkg v0.94.3
 )
 
 require (
