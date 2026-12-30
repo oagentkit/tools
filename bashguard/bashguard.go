@@ -118,6 +118,10 @@ type Policy struct {
 	// NoBareOperands 裸操作数即写形态（git branch <名> 创建 / git stash 裸 push /
 	// git tag <名> 打标）：出现任何 flag 之外的裸操作数 → 非只读。
 	NoBareOperands bool
+	// MaxBareOperands 裸操作数数量上限（>0 生效，tools#364）：超过上限即非只读。
+	// 位置操作数本身就是写路径的命令用（uniq INPUT [OUTPUT] 的第二个操作数是
+	// 输出文件）；0 表示不限制数量（零个用 NoBareOperands 表达）。
+	MaxBareOperands int
 	// AllowBareOperandsPrefix NoBareOperands 的豁免前缀（date 的 +FORMAT 形态：
 	// 裸操作数以 "+" 开头是格式串不是写目标）。前缀空串不放行任何操作数。
 	AllowBareOperandsPrefix []string
@@ -857,6 +861,9 @@ func evalLeafPolicy(name string, argv []string, pol Policy) string {
 				return fmt.Sprintf("%s 带裸操作数 %q 是写形态（创建分支/标签/弹栈/设时钟等）", name, op)
 			}
 		}
+	}
+	if pol.MaxBareOperands > 0 && len(operands) > pol.MaxBareOperands {
+		return fmt.Sprintf("%s 带 %d 个裸操作数（%q 是写路径，最多 %d 个只读操作数）", name, len(operands), operands[pol.MaxBareOperands], pol.MaxBareOperands)
 	}
 	return ""
 }
