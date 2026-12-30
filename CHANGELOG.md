@@ -2,6 +2,28 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.6] — 2026-12-30
+
+### 修复(cmdpolicy)：heredoc 算子与相邻词粘连时正确切段（Refs #344）
+
+- parseHeredocOp 从 token 前缀识别改为 token 内扫描（findHeredocMarker），识别 cat file<<'EOF' / cat<<'EOF' / cat 2<<'EOF' / cat >out<<'EOF' / <<- 粘连形态，heredoc 正文不再切成幻影 forbidden 段
+- 粘连 token 拆为前缀 + 规范化算子 token；命令名粘连 cat<<EOF 拆成 cat + <<EOF，allow 前缀规则重新命中
+- here-string <<< 与连续 < 运行不被误判为 heredoc
+- 回归测试 issue344_test.go（旧实现判红 3 段幻影，修复后 1 段）；既有 << / <<- / 未收口保守对照保持
+验证：GOWORK=off go build ./...；GOWORK=off go test -race ./...；test -z "$(gofmt -l .)"；GOWORK=off golangci-lint run ./... 全过
+
+### 修复(bashguard)：补齐脚本送达/延迟派发/函数与载荷判定缺口（Refs #341 #342 #343 #345 #346 #347 #348 #349）
+
+- #341 包装器前缀（env/nohup/timeout/nice/sudo/exec/command/setsid/stdbuf/flock/arch）剥壳后识别 shell 派发器，here-string/进程替换同档；xargs 保持非送达
+- #342 Invocation.DynamicName 区分命令名动态与参数动态，不可逆面保守升档；静态序号花括号不误报
+- #343 shell 文件/stdin 操作数、find -exec 裸 shell、at/batch/crontab stdin 脚本源按不可静态见证升档
+- #345 解释器 -c/-e/-r/-p、awk system()/管线、stdin 脚本体、sed s///e、script/lldb/capsh 命令串登记不可逆；cmdpolicy 事实面置不可核对下限
+- #346 shell 函数定义+调用实参代入函数体再判
+- #347 git -c alias/core.editor、config alias、GIT_EDITOR/EDITOR/VISUAL 赋值按 shell 文本再判；cmdpolicy 事实面提取内层调用
+- #348 实参花括号展开有界候选入列，递归旗标可见
+- #349 trap/alias/source 进程替换延迟派发按脚本文本判定
+验证：GOWORK=off go build ./...；GOWORK=off go test -race ./...；test -z "$(gofmt -l .)"；GOWORK=off golangci-lint run ./... 全过
+
 ## [v0.22.5] — 2026-12-30
 
 ### 修复(cmdpolicy)：SplitCommands 识别 heredoc 体，不再把正文当命令切段
