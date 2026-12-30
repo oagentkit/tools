@@ -104,6 +104,26 @@ func commandFactsOf(cmdline string) (commandFacts, error) {
 			}
 		}
 	}
+	// 命令承载环境赋值与 shell 逃逸载体（tools#350 #351）：按 shell 执行的内层
+	// 命令文本解析成调用事实入列（forbidden 前缀规则可见）；解析不了的按不可
+	// 核对信号置动态。
+	for _, payload := range d.ShellPayloads {
+		inner := bashguard.Analyze(payload, nil)
+		for _, iinv := range inner.AllCalls {
+			if iinv.Dynamic {
+				f.dynamic = true
+			}
+			appendCall(iinv.Name, iinv.Args)
+		}
+		if inner.Unevaluated {
+			f.dynamic = true
+		}
+	}
+	// 不可逆事实本身就是不可静态核对信号（如 BASH_ENV 脚本文件载体 / 无法定位
+	// 内层调用的不可逆动作）：即使没有规则命中也不得静默 allow（事实面下限）。
+	if d.Destructive {
+		f.dynamic = true
+	}
 	for _, r := range d.Redirs {
 		if !r.Read {
 			f.wrote = true

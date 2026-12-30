@@ -432,8 +432,13 @@ func substStaticScript(stmts []*mvdan.Stmt) (string, bool) {
 	if len(stmts) != 1 {
 		return "", false
 	}
-	st := stmts[0]
-	if len(st.Redirs) > 0 {
+	return staticStmtOutput(stmts[0])
+}
+
+// staticStmtOutput 单条字面 echo/printf 语句的静态输出文本（管道左段命令流
+// 载体也复用，tools#351）。
+func staticStmtOutput(st *mvdan.Stmt) (string, bool) {
+	if st == nil || len(st.Redirs) > 0 {
 		return "", false
 	}
 	call, ok := st.Cmd.(*mvdan.CallExpr)
@@ -471,12 +476,52 @@ func printfStaticOutput(args []string) (string, bool) {
 	}
 	format := args[0]
 	if !strings.Contains(format, "%") {
-		return format, true
+		return decodePrintfEscapes(format), true
 	}
 	if (format == "%s" || format == "%s\n") && len(args) == 2 {
 		return args[1], true
 	}
 	return "", false
+}
+
+// decodePrintfEscapes 解 printf 格式串里的常见反斜杠转义（\n / \t / \r / \\）。
+// shell 单引号里字面保存的 \n 交给 printf 后输出的是换行——stdin 命令流载体
+// （printf '!cmd\nq\n' | ed）的静态求值必须按真实输出分行，否则载荷整串不拆行。
+func decodePrintfEscapes(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch c := s[i]; c {
+		case 'n':
+			b.WriteByte('\n')
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'v':
+			b.WriteByte('\v')
+		case '\\':
+			b.WriteByte('\\')
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // stdinScriptConsumerVerdict 解释器 / stdin 收脚本的调度入口（tools#343

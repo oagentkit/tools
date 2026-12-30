@@ -176,7 +176,7 @@ func TestCombinedFlagFoldingRegression(t *testing.T) {
 func TestGitGlobalFlagsAndRemote(t *testing.T) {
 	readonly := []string{
 		"git -C /repo status",
-		"git -c core.pager=cat log --oneline",
+		"git -c core.quotepath=false log --oneline",
 		"git --no-pager diff",
 		"git remote -v",
 		"git remote show origin",
@@ -189,8 +189,9 @@ func TestGitGlobalFlagsAndRemote(t *testing.T) {
 		}
 	}
 	unsafe := []string{
-		"git remote rename origin up", // 写形态不在子表
-		"git remote set-url origin x", // 写形态
+		"git remote rename origin up",         // 写形态不在子表
+		"git remote set-url origin x",         // 写形态
+		"git -c core.pager=cat log --oneline", // 值经 shell 执行（tools#350）
 	}
 	for _, cmd := range unsafe {
 		if d := Analyze(cmd, nil); d.ReadOnly {
