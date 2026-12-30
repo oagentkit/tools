@@ -94,12 +94,13 @@ func split(cmdline string) ([]string, error) {
 // 引号的换行**先切行**（引号/转义状态与上游同口径，见 splitLines），再逐行
 // 交上游分词与切段。
 //
-// # heredoc 体不是命令边界（tools#334）
+// # heredoc 体不是命令边界（tools#334 / #344）
 //
-// heredoc（<< / <<-，引号定界与空格分隔形态均识别）的正文与定界符行是所在
-// 命令的 stdin 数据，换行不切段：整段 heredoc 留在所属命令段内，正文里的
-// 分隔符 token 不切段。here-string（<<<）体在同一行，不跨行。定界符行没出现
-// （无法识别收口）维持现状多切——过宽（误拒）优于过窄（旁路）。
+// heredoc（<< / <<-，引号定界与空格分隔形态，以及算子与相邻词/命令名/fd
+// 前缀粘连形态均识别）的正文与定界符行是所在命令的 stdin 数据，换行不切段：
+// 整段 heredoc 留在所属命令段内，正文里的分隔符 token 不切段。here-string
+// （<<<）体在同一行，不跨行。定界符行没出现（无法识别收口）维持现状多切——
+// 过宽（误拒）优于过窄（旁路）。
 func SplitCommands(cmdline string) ([]string, error) {
 	lines := splitLines(cmdline)
 	var (
@@ -130,7 +131,13 @@ func SplitCommands(cmdline string) ([]string, error) {
 				// 该命令的 stdin 数据，归入它的段而不是切成幻影命令。
 				hd.owner = len(segs)
 				hds = append(hds, hd)
-				cur = append(cur, tok)
+				// 粘连 token（cat<<EOF / file<<EOF / 2<<EOF / >out<<EOF）拆成
+				// 前缀 + 算子两 token：命令名粘连的形态靠此让 allow 前缀（cat）
+				// 重新命中，操作数/重定向前缀也保持可读的词边界。
+				if hd.prefix != "" {
+					cur = append(cur, hd.prefix)
+				}
+				cur = append(cur, hd.op)
 				if consumeNext && j+1 < len(argv) {
 					j++
 					cur = append(cur, argv[j])
@@ -175,30 +182,69 @@ func SplitCommands(cmdline string) ([]string, error) {
 
 // heredocOp 一行里识别到的 heredoc 起始（<< / <<-，<<< 不跨行不计）。
 // owner 是正文归属段在 segs 里的下标（cur 在行尾收口后按插入序确定）。
+// prefix 是粘连 token 中算子之前的前缀（cat<<EOF 的 cat / file<<EOF 的 file /
+// 2<<EOF 的 2 / >out<<EOF 的 >out），op 是规范化后的算子 token（如 <<EOF）；
+// 独立算子 token 时 prefix 为空、op 即原 token。
 type heredocOp struct {
-	delim string
-	dash  bool
-	owner int
+	delim  string
+	dash   bool
+	owner  int
+	prefix string
+	op     string
 }
 
-// parseHeredocOp 识别第 j 个 token 是否 heredoc 起始；consumeNext 表示定界符
-// 是独立下一 token（`<< EOF` 形态）。此处 token 已过上游分词（引号已剥）。
+// parseHeredocOp 识别第 j 个 token 内的 heredoc 起始（tools#344：从 token 前缀
+// 识别改为 token 内扫描）：上游 shellx.Split 只把 ; | & 独立化、不拆 <，
+// `cat file<<'EOF'` / `cat<<'EOF'` / `cat 2<<'EOF'` / `cat >out<<'EOF'` 的
+// `<<` 与相邻词粘连在同一 token（引号已由上游剥除）。consumeNext 表示定界符
+// 是独立下一 token（`<< EOF` 形态）。
 func parseHeredocOp(argv []string, j int) (hd heredocOp, ok, consumeNext bool) {
 	tok := argv[j]
-	switch {
-	case tok == "<<" || tok == "<<-":
+	idx := findHeredocMarker(tok)
+	if idx < 0 {
+		return heredocOp{}, false, false
+	}
+	prefix := tok[:idx]
+	rest := tok[idx:]
+	if strings.HasPrefix(rest, "<<-") {
+		delim := rest[3:]
+		if delim == "" {
+			if j+1 >= len(argv) {
+				return heredocOp{}, false, false
+			}
+			return heredocOp{delim: argv[j+1], dash: true, prefix: prefix, op: "<<-"}, true, true
+		}
+		return heredocOp{delim: delim, dash: true, prefix: prefix, op: rest}, true, false
+	}
+	// rest 以 << 开头（<<< 已由 findHeredocMarker 跳过）
+	delim := rest[2:]
+	if delim == "" {
 		if j+1 >= len(argv) {
 			return heredocOp{}, false, false
 		}
-		return heredocOp{delim: argv[j+1], dash: tok == "<<-"}, true, true
-	case strings.HasPrefix(tok, "<<<"):
-		return heredocOp{}, false, false // here-string：体在同一 token，不跨行
-	case strings.HasPrefix(tok, "<<-") && len(tok) > 3:
-		return heredocOp{delim: tok[3:], dash: true}, true, false
-	case strings.HasPrefix(tok, "<<") && len(tok) > 2:
-		return heredocOp{delim: tok[2:]}, true, false
+		return heredocOp{delim: argv[j+1], prefix: prefix, op: "<<"}, true, true
 	}
-	return heredocOp{}, false, false
+	return heredocOp{delim: delim, prefix: prefix, op: rest}, true, false
+}
+
+// findHeredocMarker 在 token 内定位 heredoc 起始（`<<` / `<<-`），跳过
+// here-string 的 `<<<` 与连续的 `<` 运行；未找到返回 -1。
+func findHeredocMarker(tok string) int {
+	for i := 0; i+1 < len(tok); {
+		if tok[i] != '<' || tok[i+1] != '<' {
+			i++
+			continue
+		}
+		if i+2 < len(tok) && tok[i+2] == '<' {
+			// here-string `<<<`：跳过整段连续的 '<'，避免把其中第二对误判 heredoc。
+			for i < len(tok) && tok[i] == '<' {
+				i++
+			}
+			continue
+		}
+		return i
+	}
+	return -1
 }
 
 // findHeredocDelims 从 from 行之后按序定位每个 heredoc 的定界符行；任一未
