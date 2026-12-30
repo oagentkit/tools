@@ -2,6 +2,20 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.9] — 2026-12-30
+
+### 修复(bashguard)：只读表补齐位置操作数与 git 执行配置值写路径（tools#364）
+
+- uniq：位置操作数至多 1 个（Policy 新增 MaxBareOperands）；第二个操作数
+  是输出文件，uniq INPUT OUTPUT 不再判只读。
+- hostname：改 NoBareOperands，裸操作数即新主机名，hostname NAME 不再判只读。
+- git -c：补齐值经 shell 执行的键族（diff.*.textconv/command、
+  filter.*.clean/smudge/process、difftool.*.cmd、mergetool.*.cmd；已有
+  core.sshCommand/core.pager/sequence.editor/diff.external/credential.helper!），
+  命中即非只读并进入不可逆判定；shellPayloadVerdict 对未命中只读表的
+  shell 执行载荷按不可逆档保守确认（textconv=x 非只读且不可逆）。
+- 新增回归用例 issue_20261230_c_test.go（对照组 + 红绿钉子）。
+
 ## [v0.22.8] — 2026-12-30
 
 - 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.34.13
