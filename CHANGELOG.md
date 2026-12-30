@@ -2,6 +2,23 @@
 
 > 本文件由 `matrix-tools/scripts/gen_changelogs.py` 从 git 历史生成，按 tag 切段、取每段内的 conventional commit 渲染。
 
+## [v0.22.11] — 2026-12-30
+
+### 修复(bashguard)：补齐启动文件写入/导出赋值/git键族/stdin管道消费者判定面
+
+- #369 启动文件（~/.bashrc、~/.profile、~/.zshrc、/etc/profile、/etc/profile.d/* 等）
+  的写重定向与 tee 操作数进判定面：被写入文本按 shell 文本再判，内容不可静态
+  见证时保守判不可逆；管道右段含 sudo tee。
+- #370 export/declare/typeset/readonly 等声明子句与独立赋值语句的 KEY=VAL 纳入
+  赋值载体扫描面；git 配置执行键族补 merge.<d>.driver / browser.<t>.cmd /
+  man.<t>.cmd / pager.<cmd> / credential.<url>.helper。
+- #371 管道右段的 stdin 脚本消费者（解释器族、awk -f -、sed -f -、at/batch/
+  crontab -）接入 pipeCommandStreamScan：左段静态可求按消费者语种再判内容，
+  不可静态求按不可逆；interpreterFamily 补 sed/tclsh/tcl/wish/gdb/lldb/dc。
+Refs #369
+Refs #370
+Refs #371
+
 ## [v0.22.10] — 2026-12-30
 
 - 杂务(deps)：依赖地板追到最新——github.com/oagentkit/guardx v0.34.14
