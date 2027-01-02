@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/oagentkit/guardx/wire"
-	"github.com/oagentkit/toolname"
+	"github.com/oagentkit/toolgate/toolname"
 )
 
 // runProgramInChild 在子进程里跑一段程序。

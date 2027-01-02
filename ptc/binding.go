@@ -13,7 +13,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/oagentkit/guardx/invoke"
-	"github.com/oagentkit/toolname"
+	"github.com/oagentkit/toolgate/toolname"
 	"github.com/oekit/pkg/errors"
 )
 

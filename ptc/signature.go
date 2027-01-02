@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/oagentkit/toolname"
+	"github.com/oagentkit/toolgate/toolname"
 	"github.com/oekit/concurrency/async"
 	"github.com/oekit/pkg/encoding"
 	"github.com/oekit/pkg/errors"
