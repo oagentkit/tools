@@ -170,6 +170,8 @@ func (p *SubprocessProvider) Supports(b sandbox.Budget) bool {
 
 // Exec 实现 sandbox.Provider：起子进程、跑一次程序、收结果。
 func (p *SubprocessProvider) Exec(ctx context.Context, req sandbox.Request) (sandbox.Outcome, error) {
+	// nil ctx 兜底（tools#380）：p.run 的 Server.Serve/Close 与 startWithDeadline 都按 ctx 工作。
+	ctx = ctxOrBackground(ctx)
 	// 契约收口（kernel#46）：本后端是**单程序后端**——程序与预算在装配期
 	// 配死（Start 帧从 opts 构造），req.Program 此前是死参数：宿主按
 	// Provider 协议的通用形态（每请求程序）调用时，实际跑的是 opts 里

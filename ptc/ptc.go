@@ -259,6 +259,9 @@ func Run(ctx context.Context, program string, bindings []Binding, opts Options) 
 // Run 与 RunCompiled 的装配期预检与收口**只此一份**——两种入口不许各写一遍
 // （两份预检必然漂移，漂移掉的往往是安全语义）。
 func runAny(ctx context.Context, p *Program, program string, bindings []Binding, opts Options) (res Result) {
+	// nil ctx 兜底（tools#380）：Run/RunCompiled 共用入口，按 Background 处置。
+	ctx = ctxOrBackground(ctx)
+
 	// 三项上限的缺省口径只此一份（三处入口共用，见 limits.go）。
 	lim := normalizeLimits(opts.Timeout, opts.MaxCalls, opts.MaxBytes)
 
