@@ -73,7 +73,10 @@ func (s *Searxng) Search(ctx context.Context, query string, topK int) ([]Result,
 	}, &parsed); err != nil {
 		return nil, fmt.Errorf("searxng: %w", err)
 	}
-	out := make([]Result, 0, topK)
+	// 预分配按「topK 与实际候选数」的较小者收口（tools#383，rag#138 同款）：
+	// topK 由调用方/配置（DefaultTopK）可控且此前无上界，直接 make(..., topK)
+	// 会让 1e6 条请求先分配 ~48MB、1e8 条 ~4.8GB（上游只回 1 条也照样分配）。
+	out := make([]Result, 0, min(topK, len(parsed.Results)))
 	for _, r := range parsed.Results {
 		if r.Title == "" || r.URL == "" {
 			continue
