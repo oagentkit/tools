@@ -36,6 +36,8 @@ func startWithDeadline(ctx context.Context, starter *wire.Starter, start wire.St
 }
 
 func startWithDeadlineFn(ctx context.Context, call func(context.Context) (wire.Result, error), timeout time.Duration) (wire.Result, error) {
+	// nil ctx 兜底（tools#380）：下方 ctx.Err() 会解引用 nil。
+	ctx = ctxOrBackground(ctx)
 	limit := timeout
 	if limit <= 0 {
 		// 没有期限就等于放任子进程无限挂起——不接。

@@ -32,6 +32,8 @@ var envScopeKey = ctxscope.NewKey[RunEnv]("oagentkit/tools/ptc.RunEnv")
 // 复用/改写同一份表（拿配置模板再生成是常见写法）会让快照变成活句柄。
 // 元素里的 func 值不可变，slices.Clone 足够。
 func WithEnv(ctx context.Context, env RunEnv) context.Context {
+	// nil ctx 兜底（tools#380）：ctxscope.With 遇 nil 会 panic。
+	ctx = ctxOrBackground(ctx)
 	env.Table = slices.Clone(env.Table)
 	return ctxscope.With(ctx, envScopeKey, env)
 }
