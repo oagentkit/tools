@@ -47,7 +47,7 @@ tools/bashguard」不成立。本仓 `bashguard.UnwrapDispatch` 改为**薄转�
 
 **tier 2** — 集成层，依赖 tier0/tier1 + 重第三方地板。
 
-- 本仓依赖的矩阵内仓：`guardx`、`textx`、`toolname`、`toolgate`（仅 ptc 集成测试）。
+- 本仓依赖的矩阵内仓：`guardx`、`textx`、`toolgate`（ptc 签名净化单源 `toolgate/toolname`；ptc 集成测试同样引 toolgate）。
 
 ## 外部依赖地板
 

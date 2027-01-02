@@ -11,7 +11,7 @@ import (
 	"github.com/oagentkit/guardx/sandbox"
 	"github.com/oagentkit/guardx/toolfail"
 	"github.com/oagentkit/guardx/wire"
-	"github.com/oagentkit/toolname"
+	"github.com/oagentkit/toolgate/toolname"
 	"github.com/oekit/pkg/errors"
 )
 

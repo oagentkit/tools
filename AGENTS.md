@@ -33,7 +33,7 @@
 ### 分层与依赖
 
 - 依赖严格自底向上，**禁止反向依赖**。本仓是 tier 2，只允许依赖 tier ≤ 2 的仓。
-- 本仓依赖的矩阵内仓：`guardx`、`textx`、`toolname`（ptc 签名净化单源）、`toolgate`（仅 ptc 的端到端集成测试用——外部测试包 import，生产代码互不依赖）。
+- 本仓依赖的矩阵内仓：`guardx`、`textx`、`toolgate`（ptc 签名净化单源 `toolgate/toolname`——2027-01-02 toolname 自 `oagentkit/toolname` 并回 toolgate（toolgate#251）；另 ptc 端到端集成测试也引 toolgate 外部测试包）。
   ⚠️ guardx 是 tier 0 零依赖底层（`workcopy`/`sast` 用 `guardx/logredact`），
   本仓 tier 2 —— 依赖方向合法。
 - 改 module 路径必须同步：全部 import、go.mod、README 安装行。
